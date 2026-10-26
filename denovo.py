@@ -1,8 +1,31 @@
 # orchestrate modules into a single Pytorch Lightning Model
-import pytorch_lightning as L
+import lightning as L
+from torch.optim import AdamW
+from tokenizers import Tokenizer, models, trainers
+from casmi_processing import decode_tokenized_smiles
 from casmi_model_utils import PeakEmbedder
 from casmi_model_utils import SpectrumEncoder
 from casmi_model_utils import SmilesDecoder
+# chemistry imports for molecule tokenization and evaluation
+from rdkit.Chem import MolFromSmiles, MolToSmiles, MolToInchiKey
+from rdkit.Chem import rdFingerprintGenerator
+from rdkit import DataStructs
+
+import numpy as np
+
+FP_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2)
+
+def tanimoto_smiles(smiles1, smiles2):
+    """ 
+    we'll use Morgan radius 2 fps to define "tanimoto similarity" 
+    in this notebook note: radius 2, counts=True, sparse 
+    (no hashing).
+    """
+    mol1, mol2 = MolFromSmiles(smiles1), MolFromSmiles(smiles2)
+    if mol1 is None or mol2 is None:
+        return None
+    fp1, fp2 = FP_GEN.GetSparseFingerprint(mol1), FP_GEN.GetSparseFingerprint(mol2)
+    return DataStructs.TanimotoSimilarity(fp1, fp2)
 
 class DeNovoLightningModel(L.LightningModule):
     
@@ -10,6 +33,7 @@ class DeNovoLightningModel(L.LightningModule):
         super().__init__()
         self.peak_embedder = PeakEmbedder(**kwargs['peak_embedder'])
         self.spectrum_encoder = SpectrumEncoder(**kwargs['spectrum_encoder'])
+        self.tokenizer = kwargs['tokenizer']
         self.smiles_decoder = SmilesDecoder(**kwargs['smiles_decoder'])
         self.optimizer_config = kwargs['optimizer']
 
@@ -100,7 +124,7 @@ class DeNovoLightningModel(L.LightningModule):
 
     def compute_val_metrics(self, generated_tokens, generated_scores, labels):
         decoded_smiles = [
-            [decode_tokenized_smiles(tokens.tolist(),tokenizer) for tokens in token_seqs]
+            [decode_tokenized_smiles(tokens.tolist(),self.tokenizer) for tokens in token_seqs]
             for token_seqs in generated_tokens
         ]
         score_masks = [scores.argsort(descending=True) for scores in generated_scores]

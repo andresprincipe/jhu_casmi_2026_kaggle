@@ -4,6 +4,7 @@ import numpy as np
 from tokenizers import Tokenizer, models, trainers
 from tokenizers.processors import TemplateProcessing
 import os
+import lightning as L
 
 def process_spectra(df: pd.DataFrame, max_len: int = 128) -> pd.DataFrame:
     """Transforming mass spectrum"""

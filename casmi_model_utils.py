@@ -3,7 +3,7 @@ import torch.nn as nn
 from torch.nn import TransformerEncoderLayer, TransformerEncoder
 import torch.nn.functional as F
 import numpy as np
-import pytorch_lightning as L
+import lightning as L
 from casmi_processing import decode_tokenized_smiles
 from torch.utils.data import Dataset, DataLoader
 import pandas as pd
