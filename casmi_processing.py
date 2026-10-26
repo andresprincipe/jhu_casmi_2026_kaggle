@@ -1,9 +1,9 @@
-import os
-import numpy as np
+import torch
 import pandas as pd
-from typing import List, Union
+import numpy as np
 from tokenizers import Tokenizer, models, trainers
 from tokenizers.processors import TemplateProcessing
+import os
 
 def process_spectra(df: pd.DataFrame, max_len: int = 128) -> pd.DataFrame:
     """Transforming mass spectrum"""
@@ -28,7 +28,7 @@ def process_spectra(df: pd.DataFrame, max_len: int = 128) -> pd.DataFrame:
     return df
 
 def train_bpe_tokenizer(
-    structures: List[str], 
+    structures: list[str], 
     vocab_size: int = 512, 
     pad_id: int = 0, 
     bos_id: int = 1, 
@@ -67,7 +67,7 @@ def tokenize_df_smiles(df: pd.DataFrame, tokenizer: Tokenizer) -> pd.DataFrame:
     return df
 
 def decode_tokenized_smiles(
-    bpe_smiles_tokens: Union[list, np.ndarray], 
+    bpe_smiles_tokens: list,
     tokenizer: Tokenizer) -> str:
     """Utility for decoding bpe smiles"""
     return tokenizer.decode(bpe_smiles_tokens).replace(' ', '')

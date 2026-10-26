@@ -1,3 +1,139 @@
+import torch
+import torch.nn as nn
+from torch.nn import TransformerEncoderLayer, TransformerEncoder
+import torch.nn.functional as F
+import numpy as np
+import pytorch_lightning as L
+from casmi_processing import decode_tokenized_smiles
+from torch.utils.data import Dataset, DataLoader
+import pandas as pd
+from functools import partial
+
+# datamodule params
+PRECURSOR_INTENSITY = 2.0
+MZ_PAD_ID = 0
+INTENSITY_PAD_ID = 0
+BATCH_SIZE = 128
+NUM_WORKERS = 2
+MAX_LEN = 128
+BPE_PAD_ID = 0
+BPE_BOS_ID = 1
+BPE_EOS_ID = 2
+VOCAB_SIZE = 512
+
+class PandasDataset(Dataset):
+    def __init__(self, df, column_list, shuffle=True):
+        # Prediction keeps the original row order so rows stay aligned with their molecule_id.
+        self.df = df[column_list].sample(frac=1, random_state=0) if shuffle else df[column_list]
+
+    def __len__(self):
+        return len(self.df)
+
+    def __getitem__(self, idx):
+        return self.df.iloc[idx].to_dict()
+
+# define datamodule class
+class CASMIDataModule(L.LightningDataModule):
+    def __init__(self,batch_size:int,
+                 train:pd.DataFrame,
+                 val:pd.DataFrame,
+                 predict_batch_size=None):
+        super().__init__()
+        self.batch_size = batch_size
+        self.train = train
+        self.val = val
+        # Generation expands the batch by n_samples, so prediction needs a far smaller batch than
+        # training. See the predict cell for the arithmetic.
+        self.predict_batch_size = predict_batch_size or batch_size
+
+    def setup(self, stage):
+        columns = ['precursor_mz', 'processed_mzs', 'processed_intensities', 'bpe_tokenized_smiles', 'normalized_smiles']
+        if stage == "fit":
+            self.train_df = PandasDataset(self.train, column_list=columns)
+            self.val_df = PandasDataset(self.val, column_list=columns)
+        elif stage == "validate":
+            self.val_df = PandasDataset(self.val, column_list=columns)
+        elif stage == "predict":
+            # test.parquet carries no labels, so only the spectrum columns exist. molecule_id rides
+            # along because scoring is per molecule, not per spectrum, and a molecule's spectra have
+            # to be grouped back together afterwards.
+            self.predict_df = PandasDataset(
+                casmi_test_df,
+                column_list=['molecule_id', 'precursor_mz', 'processed_mzs', 'processed_intensities'],
+                shuffle=False,
+            )
+
+    def train_dataloader(self):
+        return DataLoader(
+            self.train_df,
+            batch_size=self.batch_size,
+            collate_fn=self.get_collator('fit'),
+            num_workers=NUM_WORKERS,
+            persistent_workers=NUM_WORKERS > 0,
+            pin_memory=True,
+        )
+
+    def val_dataloader(self):
+        return DataLoader(
+            self.val_df,
+            batch_size=self.batch_size,
+            collate_fn=self.get_collator('validate'),
+            num_workers=NUM_WORKERS,
+            persistent_workers=NUM_WORKERS > 0,
+            pin_memory=True,
+        )
+
+    def predict_dataloader(self):
+        return DataLoader(
+            self.predict_df,
+            batch_size=self.predict_batch_size,
+            collate_fn=self.get_collator('predict'),
+            num_workers=NUM_WORKERS,
+            persistent_workers=NUM_WORKERS > 0,
+            pin_memory=True,
+        )
+
+    def get_collator(self, stage):
+        return partial(self._collator, stage=stage)
+
+    def _collator(self, data, stage='fit'):
+        mzs = [[row['precursor_mz']] + row['processed_mzs'].tolist() for row in data]  # prepend precursor to m/zs
+        ints = [[PRECURSOR_INTENSITY] + row['processed_intensities'].tolist() for row in data]  # prepend 2. to intensities
+        if stage == 'fit' or stage == 'validate':
+            labels = [row['bpe_tokenized_smiles'] for row in data]
+
+        # collate peaks
+        max_peak_len = max([len(x) for x in mzs])
+        mzs = [list(x) + [MZ_PAD_ID] * (max_peak_len - len(x)) for x in mzs]
+        ints = [list(x) + [INTENSITY_PAD_ID] * (max_peak_len - len(x)) for x in ints]
+        mz_array = torch.tensor(mzs)
+        intensity_array = torch.tensor(ints)
+        attention_mask = torch.where(mz_array == MZ_PAD_ID, 0, 1)
+
+        # collate labels
+        batch = {}
+        if stage == 'fit' or stage == 'validate':
+            max_smiles_len = max([len(x) for x in labels])
+            labels = [list(x) + [BPE_PAD_ID] * (max_smiles_len - len(x)) for x in labels]
+            label_array = torch.tensor(labels)
+
+            batch['mzs'] = mz_array
+            batch['intensities'] = intensity_array
+            batch['attention_mask'] = attention_mask
+            batch['structure_tokens'] = label_array # tokenized labels for training
+        if stage == 'validate':
+            batch['smiles'] = [row['normalized_smiles'] for row in data] # include original smiles for validation metrics
+        else:
+            batch = batch | {
+                'mzs': mz_array,
+                'intensities': intensity_array,
+                'attention_mask': attention_mask,
+            }
+        if stage == 'predict':
+            batch['molecule_id'] = [row['molecule_id'] for row in data]
+        return batch
+
+
 class PeakEmbedder(nn.Module):
     """embed (m/z, intensity) peak pairs with sinusoidal embeddings from Voronov et al"""
     def __init__(self, d_model, dropout, sin_dim=None, mz_log_lims=(-2., 3.), mz_log_power=1.0):
@@ -46,6 +182,39 @@ class PeakEmbedder(nn.Module):
 
 class SpectrumEncoder(nn.Module):
     """"""
+    def __init__(self, embed_dim, n_heads, n_layers, dim_feedforward=None, dropout=0.1, activation='relu'):
+        super().__init__()
+        dim_feedforward = dim_feedforward if dim_feedforward is not None else 4 * embed_dim
+        self.encoder = TransformerEncoder(
+            TransformerEncoderLayer(
+                embed_dim,
+                n_heads,
+                dim_feedforward=dim_feedforward,
+                batch_first=True,
+                dropout=dropout,
+                activation=activation,
+            ),
+            n_layers,
+        )
+        self.init_weights()
+
+    def forward(self, sequence_input, attention_mask):
+        pad_mask = (attention_mask == 0)
+        return self.encoder(sequence_input, src_key_padding_mask=pad_mask)
+
+    def init_weights(self):
+        for layer in self.encoder.layers:
+            for name, mod in layer.named_modules():
+                if isinstance(mod, nn.Linear):
+                    nn.init.xavier_uniform_(mod.weight)
+                    if mod.bias is not None:
+                        nn.init.constant_(mod.bias, 0.0)
+                elif isinstance(mod, nn.LayerNorm):
+                    nn.init.constant_(mod.weight, 1.0)
+                    if mod.bias is not None:
+                        nn.init.constant_(mod.bias, 0.0)
+
+class SpectrumEncoder(nn.Module):
     def __init__(self, embed_dim, n_heads, n_layers, dim_feedforward=None, dropout=0.1, activation='relu'):
         super().__init__()
         dim_feedforward = dim_feedforward if dim_feedforward is not None else 4 * embed_dim
