@@ -1,0 +1,13 @@
+# Explicit notebook dependencies
+lightning
+tokenizers
+rdkit==2026.3.3
+kagglehub
+tensorboard
+
+# Direct runtime imports used by the notebook and project modules
+numpy
+pandas
+scikit-learn
+tqdm
+ipywidgets
