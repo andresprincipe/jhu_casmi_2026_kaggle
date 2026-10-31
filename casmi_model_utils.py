@@ -37,11 +37,13 @@ class CASMIDataModule(L.LightningDataModule):
     def __init__(self,batch_size:int,
                  train:pd.DataFrame,
                  val:pd.DataFrame,
+                 test:pd.DataFrame,
                  predict_batch_size=None):
         super().__init__()
         self.batch_size = batch_size
         self.train = train
         self.val = val
+        self.test = test
         # Generation expands the batch by n_samples, so prediction needs a far smaller batch than
         # training. See the predict cell for the arithmetic.
         self.predict_batch_size = predict_batch_size or batch_size
@@ -58,7 +60,7 @@ class CASMIDataModule(L.LightningDataModule):
             # along because scoring is per molecule, not per spectrum, and a molecule's spectra have
             # to be grouped back together afterwards.
             self.predict_df = PandasDataset(
-                casmi_test_df,
+                self.test,
                 column_list=['molecule_id', 'precursor_mz', 'processed_mzs', 'processed_intensities'],
                 shuffle=False,
             )

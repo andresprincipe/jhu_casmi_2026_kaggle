@@ -80,7 +80,7 @@ class DeNovoLightningModel(L.LightningModule):
         self.log(
             "train_loss",
             loss,
-            sync_dist=True,
+            sync_dist=False, # set True for multi-GPU training
             prog_bar=True,
             on_step=True,
             on_epoch=True,
