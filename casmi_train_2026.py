@@ -227,7 +227,7 @@ def upload_to_kaggle(handle, directory, version_notes):
 
 
 def upload_results(working_dir, run_name, kaggle_username, checkpoint_callback,
-                   tokenizer, model_params):
+                   tokenizer, model_params, max_epochs):
     best_ckpt = checkpoint_callback.best_model_path or checkpoint_callback.last_model_path
     if not best_ckpt or not os.path.exists(best_ckpt):
         raise FileNotFoundError('No checkpoint found; training did not produce one.')
@@ -246,6 +246,14 @@ def upload_results(working_dir, run_name, kaggle_username, checkpoint_callback,
     config = {
         **{k: v for k, v in model_params.items() if k != 'tokenizer'},
         'max_len': MAX_LEN,
+        'training': {
+            'max_epochs': max_epochs,
+            'batch_size': BATCH_SIZE,
+            'max_train_spectra': MAX_TRAIN_SPECTRA,
+            'accumulate_grad_batches': 3,
+            'check_val_every_n_epoch': 1,
+            'num_sanity_val_steps': 2,
+        },
         'monitor': CHECKPOINT_METRIC_TO_MONITOR,
         'best_score': float(score) if score is not None else None,
         'source_checkpoint': os.path.basename(best_ckpt),
@@ -340,7 +348,7 @@ def main():
         print('Best checkpoint:', checkpoint_callback.best_model_path)
     else:
         upload_results(working_dir, args.run_name, kaggle_username, checkpoint_callback,
-                       tokenizer, model_params)
+                       tokenizer, model_params, args.max_epochs)
 
 
 if __name__ == '__main__':
