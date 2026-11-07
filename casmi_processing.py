@@ -5,6 +5,10 @@ from tokenizers import Tokenizer, models, trainers
 from tokenizers.processors import TemplateProcessing
 import os
 import lightning as L
+from tqdm import tqdm
+
+# process_spectra and tokenize_df_smiles use DataFrame.progress_apply, which only exists after this call.
+tqdm.pandas()
 
 def process_spectra(df: pd.DataFrame, max_len: int = 128) -> pd.DataFrame:
     """Transforming mass spectrum"""
