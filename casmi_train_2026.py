@@ -56,7 +56,7 @@ BATCH_SIZE = 128
 
 # Cap the training set so a Colab session finishes (~840 ms/step on a T4 at batch 128, so 200k
 # spectra is ~22 minutes per epoch). Set to None to use everything (~2.5 hours per epoch).
-MAX_TRAIN_SPECTRA = 200_000
+MAX_TRAIN_SPECTRA = None
 
 EMBED_DIM = 768
 DIM_FEEDFORWARD = 3072
@@ -101,10 +101,18 @@ def select_device():
 def setup_kaggle_credentials():
     """Make sure ~/.kaggle/kaggle.json exists and return the Kaggle username.
 
-    Sources, in order: existing kaggle.json, KAGGLE_USERNAME/KAGGLE_KEY env vars,
-    Colab secrets of the same names, then a hidden prompt.
+    Checks the local script directory (REPO_DIR) first, then existing ~/.kaggle/kaggle.json,
+    KAGGLE_USERNAME/KAGGLE_KEY env vars, Colab secrets, or a hidden prompt.
     """
     kaggle_path = os.path.expanduser('~/.kaggle/kaggle.json')
+    local_kaggle_path = os.path.join(REPO_DIR, 'kaggle.json')
+
+    # If kaggle.json exists in the current script directory, copy it to the target location
+    if os.path.exists(local_kaggle_path):
+        os.makedirs(os.path.dirname(kaggle_path), exist_ok=True)
+        shutil.copy(local_kaggle_path, kaggle_path)
+        os.chmod(kaggle_path, 0o600)
+        print(f'Found local kaggle.json in {REPO_DIR} and copied it to {kaggle_path}')
 
     def read_valid():
         try:
@@ -127,11 +135,13 @@ def setup_kaggle_credentials():
         if username and key:
             creds = {'username': username, 'key': key}
         else:
+            # Inform the user if kaggle.json was expected in the current directory but wasn't found
+            print(f"Error: No 'kaggle.json' found in the current directory ({REPO_DIR}) or ~/.kaggle/.")
             can_prompt = 'google.colab' in sys.modules or bool(sys.stdin and sys.stdin.isatty())
             if not can_prompt:
                 raise RuntimeError(
-                    'No Kaggle credentials found. Set KAGGLE_USERNAME and KAGGLE_KEY, create '
-                    '~/.kaggle/kaggle.json, or run with %run so the credential prompt works.'
+                    f"No Kaggle credentials found. Please place 'kaggle.json' in {REPO_DIR}, "
+                    "set KAGGLE_USERNAME and KAGGLE_KEY, or run with %run."
                 )
             print('Paste your kaggle.json contents, e.g. {"username":"your_user","key":"your_api_key"}')
             creds = json.loads(getpass.getpass('Paste kaggle.json content (hidden): ').strip())
@@ -141,7 +151,6 @@ def setup_kaggle_credentials():
     os.chmod(kaggle_path, 0o600)
     print('Kaggle credentials ready.')
     return creds['username']
-
 
 def load_data(working_dir):
     import kagglehub
