@@ -358,7 +358,6 @@ class SmilesDecoder(nn.Module):
         logprob = torch.zeros_like(encoder_states[:, :1, 0])
 
         idx = idx.expand(-1, n_samples).reshape(B * n_samples, -1)
-        idx_next = idx
         logprob_expanded = logprob.expand(-1, n_samples).reshape(B * n_samples, -1)
         eos_generated = idx[:, -1] == self.eos_token_id
 
@@ -375,36 +374,31 @@ class SmilesDecoder(nn.Module):
             .squeeze(0)
         )
         for _ in range(max_new_tokens):
-            # forward the model to get the logits for the index in the sequence
+            # Pass the full history (idx) so self-attention has complete context
             logits = self.forward(
-                idx_next,
-                encoder_states,
-                encoder_mask,
-                structure_tokens=None,
+                idx, encoder_states, encoder_mask, structure_tokens=None
             )['logits']
-            # pluck the logits at the final step and scale by desired temperature
+
+            # Grab the logits for the very last token position in the sequence
             rescaled_logits = (logits[:, -1, :] / temperature).log_softmax(dim=-1)
             logits = logits[:, -1, :].log_softmax(dim=-1)
 
             if eos_generated.sum() > 0:
-                logits[eos_generated, :] = -float("Inf")
+                logits[eos_generated, :] = -float('Inf')
                 logits[eos_generated, self.eos_token_id] = 0
-
-                rescaled_logits[eos_generated, :] = -float("Inf")
+                rescaled_logits[eos_generated, :] = -float('Inf')
                 rescaled_logits[eos_generated, self.eos_token_id] = 0
 
-            # sample from the distribution
-            idx_next = torch.multinomial(rescaled_logits.softmax(dim=-1), num_samples=1)
-            token_logits_next = torch.take_along_dim(logits, idx_next, dim=1)
+            # Sample the single next token
+            next_token = torch.multinomial(rescaled_logits.softmax(dim=-1), num_samples=1)
+            token_logits_next = torch.take_along_dim(logits, next_token, dim=1)
 
-            # append sampled index to the running sequence and continue
-            idx = torch.cat((idx, idx_next), dim=1)
+            # Grow the full sequence history by appending the new token
+            idx = torch.cat((idx, next_token), dim=1)
             logprob_expanded = torch.cat((logprob_expanded, token_logits_next), dim=1)
-            eos_generated = idx[:, -1] == self.eos_token_id
-            if eos_generated.sum() == len(eos_generated):
-                break
 
-            if (idx == self.eos_token_id).max(axis=-1).values.sum() == idx.shape[0]:
+            eos_generated = idx[:, -1] == self.eos_token_id
+            if eos_generated.all():
                 break
 
         _, L = idx.shape
