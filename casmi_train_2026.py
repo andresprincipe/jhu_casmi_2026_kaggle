@@ -13,12 +13,8 @@ provided through the KAGGLE_USERNAME / KAGGLE_KEY environment variables or an
 existing ~/.kaggle/kaggle.json.
 """
 import argparse
-import contextlib
-import getpass
-import io
 import json
 import os
-import re
 import shutil
 import sys
 
@@ -38,11 +34,9 @@ if REPO_DIR not in sys.path:
 from casmi_processing import process_spectra, train_bpe_tokenizer, tokenize_df_smiles
 from casmi_model_utils import CASMIDataModule
 from denovo import DeNovoLightningModel
+from kaggle_push import push_checkpoint, push_code, setup_kaggle_credentials
 
 COMPETITION = 'enveda-CASMI26-molecule-id-mass-spectra'
-CHECKPOINT_DATASET_SLUG = 'casmi26-denovo-checkpoint'
-CODE_DATASET_SLUG = 'casmi26-denovo-code'
-INFERENCE_MODULES = ['denovo.py', 'casmi_model_utils.py', 'casmi_processing.py']
 
 # Data processing params. MAX_LEN is 128 (not 512): batches are padded to their longest spectrum,
 # and 512 OOMs a 14.5 GB T4 at batch 128 while 128 needs ~6.4 GB. Peaks are sorted by intensity
@@ -97,60 +91,6 @@ def select_device():
     print('Using CPU')
     return 'cpu'
 
-
-def setup_kaggle_credentials():
-    """Make sure ~/.kaggle/kaggle.json exists and return the Kaggle username.
-
-    Checks the local script directory (REPO_DIR) first, then existing ~/.kaggle/kaggle.json,
-    KAGGLE_USERNAME/KAGGLE_KEY env vars, Colab secrets, or a hidden prompt.
-    """
-    kaggle_path = os.path.expanduser('~/.kaggle/kaggle.json')
-    local_kaggle_path = os.path.join(REPO_DIR, 'kaggle.json')
-
-    # If kaggle.json exists in the current script directory, copy it to the target location
-    if os.path.exists(local_kaggle_path):
-        os.makedirs(os.path.dirname(kaggle_path), exist_ok=True)
-        shutil.copy(local_kaggle_path, kaggle_path)
-        os.chmod(kaggle_path, 0o600)
-        print(f'Found local kaggle.json in {REPO_DIR} and copied it to {kaggle_path}')
-
-    def read_valid():
-        try:
-            with open(kaggle_path) as f:
-                data = json.load(f)
-            return data if 'username' in data and 'key' in data else None
-        except (OSError, ValueError):
-            return None
-
-    creds = read_valid()
-    if creds is None:
-        username = os.environ.get('KAGGLE_USERNAME')
-        key = os.environ.get('KAGGLE_KEY')
-        if not (username and key) and 'google.colab' in sys.modules:
-            try:
-                from google.colab import userdata
-                username, key = userdata.get('KAGGLE_USERNAME'), userdata.get('KAGGLE_KEY')
-            except Exception:
-                username = key = None
-        if username and key:
-            creds = {'username': username, 'key': key}
-        else:
-            # Inform the user if kaggle.json was expected in the current directory but wasn't found
-            print(f"Error: No 'kaggle.json' found in the current directory ({REPO_DIR}) or ~/.kaggle/.")
-            can_prompt = 'google.colab' in sys.modules or bool(sys.stdin and sys.stdin.isatty())
-            if not can_prompt:
-                raise RuntimeError(
-                    f"No Kaggle credentials found. Please place 'kaggle.json' in {REPO_DIR}, "
-                    "set KAGGLE_USERNAME and KAGGLE_KEY, or run with %run."
-                )
-            print('Paste your kaggle.json contents, e.g. {"username":"your_user","key":"your_api_key"}')
-            creds = json.loads(getpass.getpass('Paste kaggle.json content (hidden): ').strip())
-        os.makedirs(os.path.dirname(kaggle_path), exist_ok=True)
-        with open(kaggle_path, 'w') as f:
-            json.dump(creds, f)
-    os.chmod(kaggle_path, 0o600)
-    print('Kaggle credentials ready.')
-    return creds['username']
 
 def load_data(working_dir):
     import kagglehub
@@ -215,41 +155,13 @@ def build_model_params(tokenizer):
     }
 
 
-def upload_to_kaggle(handle, directory, version_notes):
-    """Upload a dataset, hiding tqdm's cursor-control codes that render as blank lines."""
-    import kagglehub
-
-    stderr_buffer = io.StringIO()
-    try:
-        with contextlib.redirect_stderr(stderr_buffer):
-            kagglehub.dataset_upload(handle, directory, version_notes=version_notes)
-    finally:
-        text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', stderr_buffer.getvalue())
-        lines = [
-            line.strip()
-            for line in text.replace('\r', '\n').splitlines()
-            if line.strip() and not re.match(r'Uploading:\s+\d+%', line.strip())
-        ]
-        if lines:
-            print('\n'.join(lines))
-    print(f'Uploaded: https://www.kaggle.com/datasets/{handle}')
-
-
-def upload_results(working_dir, run_name, kaggle_username, checkpoint_callback,
-                   tokenizer, model_params, max_epochs):
+def save_run_metadata(run_dir, checkpoint_callback, tokenizer, model_params, max_epochs):
+    """Write tokenizer.json and model_config.json next to the checkpoints so kaggle_push.py can
+    upload the run later without retraining."""
     best_ckpt = checkpoint_callback.best_model_path or checkpoint_callback.last_model_path
     if not best_ckpt or not os.path.exists(best_ckpt):
         raise FileNotFoundError('No checkpoint found; training did not produce one.')
-
-    # Checkpoint dataset: weights plus everything needed to rebuild the model at inference time.
-    upload_dir = os.path.join(working_dir, 'checkpoint_upload')
-    shutil.rmtree(upload_dir, ignore_errors=True)
-    os.makedirs(upload_dir)
-    shutil.copy(best_ckpt, os.path.join(upload_dir, 'best.ckpt'))
-    last_ckpt = checkpoint_callback.last_model_path
-    if last_ckpt and os.path.exists(last_ckpt):
-        shutil.copy(last_ckpt, os.path.join(upload_dir, 'last.ckpt'))
-    tokenizer.save(os.path.join(upload_dir, 'tokenizer.json'))
+    tokenizer.save(os.path.join(run_dir, 'tokenizer.json'))
 
     score = checkpoint_callback.best_model_score
     config = {
@@ -267,25 +179,8 @@ def upload_results(working_dir, run_name, kaggle_username, checkpoint_callback,
         'best_score': float(score) if score is not None else None,
         'source_checkpoint': os.path.basename(best_ckpt),
     }
-    with open(os.path.join(upload_dir, 'model_config.json'), 'w') as f:
+    with open(os.path.join(run_dir, 'model_config.json'), 'w') as f:
         json.dump(config, f, indent=2)
-    for name in sorted(os.listdir(upload_dir)):
-        print(f'{name}: {os.path.getsize(os.path.join(upload_dir, name)) / 1e6:.6f} MB')
-
-    checkpoint_handle = f'{kaggle_username}/{CHECKPOINT_DATASET_SLUG}'
-    upload_to_kaggle(checkpoint_handle, upload_dir,
-                     f'{run_name}: {CHECKPOINT_METRIC_TO_MONITOR}={config["best_score"]}')
-    print(f'In a Kaggle notebook the files appear under /kaggle/input/{CHECKPOINT_DATASET_SLUG}/')
-
-    # Code dataset: the modules needed to run inference without cloning the repo.
-    code_dir = os.path.join(working_dir, 'code_upload')
-    shutil.rmtree(code_dir, ignore_errors=True)
-    os.makedirs(code_dir)
-    for module_name in INFERENCE_MODULES:
-        shutil.copy(os.path.join(REPO_DIR, module_name), os.path.join(code_dir, module_name))
-    code_handle = f'{kaggle_username}/{CODE_DATASET_SLUG}'
-    upload_to_kaggle(code_handle, code_dir, f'{run_name}: inference modules')
-    print(f'In a Kaggle notebook the files appear under /kaggle/input/{CODE_DATASET_SLUG}/')
 
 
 def main():
@@ -352,12 +247,15 @@ def main():
     )
     trainer.fit(model, datamodule=datamodule, weights_only=False)
 
+    run_dir = checkpoint_callback.dirpath
+    save_run_metadata(run_dir, checkpoint_callback, tokenizer, model_params, args.max_epochs)
+
     if args.no_upload:
-        print('Skipping Kaggle upload (--no-upload).')
+        print('Skipping Kaggle upload (--no-upload). Push later with: python kaggle_push.py')
         print('Best checkpoint:', checkpoint_callback.best_model_path)
     else:
-        upload_results(working_dir, args.run_name, kaggle_username, checkpoint_callback,
-                       tokenizer, model_params, args.max_epochs)
+        push_checkpoint(kaggle_username, run_dir, working_dir, args.run_name)
+        push_code(kaggle_username, working_dir, args.run_name)
 
 
 if __name__ == '__main__':
