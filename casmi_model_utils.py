@@ -310,37 +310,49 @@ class SmilesDecoder(nn.Module):
                         nn.init.constant_(mod.bias, 0.0)
 
     def forward(self, idx, encoder_outputs, encoder_attention_mask, structure_tokens=None):
-        encoder_pad_mask = (encoder_attention_mask == 0)
-        softcap = 15
-        tgt = self.wte(idx)
-
-        if structure_tokens is not None:
-            tgt_mask = nn.Transformer.generate_square_subsequent_mask(tgt.shape[1])
-        else:
-            tgt_mask = None
-
-        x = self.decoder(
-            tgt=tgt,
-            memory=encoder_outputs,
-            tgt_mask=tgt_mask,
-            memory_key_padding_mask=encoder_pad_mask,
-        )
-        logits = self.lm_head(x)
-        logits = softcap * torch.tanh(logits / softcap)
-        logits = logits.float()
-
-        output_dict = {
-            'logits': logits,
-        }
-        if structure_tokens is not None:
-            loss = F.cross_entropy(
-                logits.view(-1, logits.size(-1)),
-                structure_tokens.view(-1),
-                ignore_index=self.pad_token_id,
-                reduction='mean'
+            encoder_pad_mask = (encoder_attention_mask == 0)
+            softcap = 15
+            
+            # FIX 1: Shift inputs and targets for causal teacher forcing if training/validating
+            if structure_tokens is not None:
+                decoder_input = idx[:, :-1]        # tokens 0 to N-1
+                target_tokens = structure_tokens[:, 1:] # tokens 1 to N
+            else:
+                decoder_input = idx
+                target_tokens = None
+                
+            tgt = self.wte(decoder_input)
+            
+            if structure_tokens is not None:
+                # FIX 2: Ensure the subsequent mask is generated on the correct device
+                tgt_mask = nn.Transformer.generate_square_subsequent_mask(tgt.shape[1]).to(tgt.device)
+            else:
+                tgt_mask = None
+                
+            x = self.decoder(
+                tgt=tgt,
+                memory=encoder_outputs,
+                tgt_mask=tgt_mask,
+                memory_key_padding_mask=encoder_pad_mask,
             )
-            output_dict['loss'] = loss
-        return output_dict
+            logits = self.lm_head(x)
+            logits = softcap * torch.tanh(logits / softcap)
+            logits = logits.float()
+
+            output_dict = {
+                'logits': logits,
+            }
+            
+            # FIX 3: Compute cross-entropy loss against the shifted target tokens
+            if structure_tokens is not None:
+                loss = F.cross_entropy(
+                    logits.view(-1, logits.size(-1)),
+                    target_tokens.view(-1),
+                    ignore_index=self.pad_token_id,
+                    reduction='mean'
+                )
+                output_dict['loss'] = loss
+            return output_dict
 
     @torch.inference_mode()
     def generate(
