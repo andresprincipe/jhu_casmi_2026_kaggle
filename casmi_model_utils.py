@@ -325,7 +325,11 @@ class SmilesDecoder(nn.Module):
             
             if structure_tokens is not None:
                 # FIX 2: Ensure the subsequent mask is generated on the correct device
-                tgt_mask = nn.Transformer.generate_square_subsequent_mask(tgt.shape[1]).to(tgt.device)
+                tgt_mask = (
+                    nn.Transformer
+                    .generate_square_subsequent_mask(tgt.shape[1])
+                    .to(tgt.device)
+                )
             else:
                 tgt_mask = None
                 
@@ -346,8 +350,8 @@ class SmilesDecoder(nn.Module):
             # FIX 3: Compute cross-entropy loss against the shifted target tokens
             if structure_tokens is not None:
                 loss = F.cross_entropy(
-                    logits.view(-1, logits.size(-1)),
-                    target_tokens.view(-1),
+                    logits.reshape(-1, logits.size(-1)),
+                    target_tokens.reshape(-1),
                     ignore_index=self.pad_token_id,
                     reduction='mean'
                 )
