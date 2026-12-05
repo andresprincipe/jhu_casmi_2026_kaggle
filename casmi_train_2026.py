@@ -32,6 +32,7 @@ if REPO_DIR not in sys.path:
     sys.path.insert(0, REPO_DIR)
 
 from casmi_processing import process_spectra, train_bpe_tokenizer, tokenize_df_smiles
+from retrieval import build_candidate_pool, rank_candidates_for_spectrum
 from casmi_model_utils import CASMIDataModule
 from denovo import DeNovoLightningModel
 from kaggle_push import push_checkpoint, push_code, setup_kaggle_credentials
@@ -68,6 +69,40 @@ LEARNING_RATE = 5e-5
 CHECKPOINT_METRIC_TO_MONITOR = 'val_tanimoto'
 CHECKPOINT_MONITOR_MODE = 'max'
 
+def compute_mrr_at_25(val_rows, pool, scorer, msbart_pooler, device, ppm_tol=15.0):
+    scorer.eval()
+    msbart_pooler.eval()
+    reciprocal_ranks = []
+
+    with torch.no_grad():
+        for row in val_rows:
+            spec_vec = (
+                scorer.encode_spectrum(
+                    row["msbart_latent"].unsqueeze(0).to(device),
+                    row["meta_feats"].unsqueeze(0).to(device),
+                )
+                .squeeze(0)
+                .cpu()
+                .numpy()
+            )
+
+            preds = rank_candidates_for_spectrum(
+                pool=pool,
+                spec_query_vec=spec_vec,
+                target_neutral_mass=row["neutral_mass"],
+                top_k=25,
+                ppm_tol=ppm_tol,
+            )
+
+            target_smi = row["canonical_smiles"]
+            rr = 0.0
+            for rank_idx, pred_smi in enumerate(preds, start=1):
+                if pred_smi == target_smi:
+                    rr = 1.0 / rank_idx
+                    break
+            reciprocal_ranks.append(rr)
+
+    return float(sum(reciprocal_ranks) / max(len(reciprocal_ranks), 1))
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])

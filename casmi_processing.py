@@ -18,7 +18,7 @@ def process_spectra(df: pd.DataFrame, max_len: int = 128) -> pd.DataFrame:
         sorted_mzs = row.ms2_mzs[sort_mask]
         sorted_intensities = row.ms2_normalized_intensities[sort_mask]
 
-        # truncate to max len
+        # truncate to max len~
         truncated_mzs = sorted_mzs[:max_len - 1]
         truncated_intensities = sorted_intensities[:max_len - 1]
 
