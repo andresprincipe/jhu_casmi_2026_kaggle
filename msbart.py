@@ -1,124 +1,120 @@
 import argparse
-import os
-import sys
-
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-
-REPO_DIR = os.path.dirname(os.path.abspath(__file__))
-if REPO_DIR not in sys.path:
-    sys.path.insert(0, REPO_DIR)
-
-from casmi_model_utils import MSBARTLatentExtractor
+import torch.nn as nn
 
 
-def load_msbart_bundle(msbart_dir: str, device: str):
-    """Load tokenizer and pretrained MS-BART model from a local/Kaggle input path."""
-    from transformers import AutoTokenizer, BartForConditionalGeneration
+class SpectralRetrievalEncoder(nn.Module):
+  """Lightweight spectral-to-embedding encoder for retrieval pipelines."""
 
-    tokenizer_path = os.path.join(msbart_dir, "ms-bart-tokenizer")
-    tokenizer = AutoTokenizer.from_pretrained(tokenizer_path, local_files_only=True)
-    model = BartForConditionalGeneration.from_pretrained(msbart_dir, local_files_only=True)
-    model.to(device)
-    model.eval()
-    return model, tokenizer
+  def __init__(self, in_dim: int = 1024, embed_dim: int = 256):
+    super().__init__()
+    self.net = nn.Sequential(
+        nn.Linear(in_dim, 512),
+        nn.LayerNorm(512),
+        nn.GELU(),
+        nn.Linear(512, embed_dim),
+    )
+
+  def forward(self, x: torch.Tensor) -> torch.Tensor:
+    emb = self.net(x)
+    return nn.functional.normalize(emb, p=2, dim=-1)
 
 
-def format_spectrum_inputs(df: pd.DataFrame) -> list[str]:
-    """Convert spectrum rows into input strings/prompts for MS-BART's tokenizer."""
-    formatted = []
-    for _, row in df.iterrows():
-        mzs = np.asarray(row.get("ms2_mzs", []), dtype=np.float32)
-        ints = np.asarray(row.get("ms2_normalized_intensities", []), dtype=np.float32)
-        prec_mz = float(row.get("precursor_mz", 0.0) or 0.0)
+def featurize_spectrum_row(row, n_bins: int = 1024, max_mz: float = 1000.0) -> np.ndarray:
+  """Bin (m/z, intensity) pairs from a dataframe row into a fixed vector."""
+  vec = np.zeros(n_bins, dtype=np.float32)
+  mzs = row.get("mzs", None)
+  intensities = row.get("intensities", None)
 
-        # Sort peaks by descending intensity and keep top peaks
-        if len(mzs) > 0 and len(ints) == len(mzs):
-            order = np.argsort(-ints)[:128]
-            peaks_str = " ".join(f"{mzs[i]:.4f}:{ints[i]:.4f}" for i in order)
-        else:
-            peaks_str = ""
-        formatted.append(f"precursor:{prec_mz:.4f} | {peaks_str}")
-    return formatted
+  if mzs is not None and intensities is not None:
+    for mz, inten in zip(mzs, intensities):
+      try:
+        mz_val = float(mz)
+        int_val = float(inten)
+      except (TypeError, ValueError):
+        continue
+      if 0.0 <= mz_val < max_mz and int_val > 0.0:
+        idx = min(int((mz_val / max_mz) * n_bins), n_bins - 1)
+        vec[idx] += np.log1p(int_val)
+
+  norm = np.linalg.norm(vec)
+  if norm > 0:
+    vec /= norm
+  return vec
+
+
+def load_retrieval_encoder(
+    ckpt_path: str | None,
+    device: str = "cpu",
+    in_dim: int = 1024,
+    embed_dim: int = 256,
+) -> SpectralRetrievalEncoder:
+  """Load optional checkpoint weights if present; otherwise initialize encoder."""
+  encoder = SpectralRetrievalEncoder(in_dim=in_dim, embed_dim=embed_dim)
+  if ckpt_path:
+    p = Path(ckpt_path)
+    if p.is_file():
+      state = torch.load(p, map_location="cpu", weights_only=True)
+      if isinstance(state, dict) and "state_dict" in state:
+        state = state["state_dict"]
+      encoder.load_state_dict(state, strict=False)
+  encoder.to(device)
+  encoder.eval()
+  return encoder
 
 
 @torch.no_grad()
-def extract_latents_for_df(
+def extract_spectral_embeddings(
     df: pd.DataFrame,
-    msbart_model,
-    tokenizer,
-    device: str,
-    batch_size: int = 64,
-    max_length: int = 512,
-    num_layers_to_fuse: int = 3,
-    use_amp: bool = True,
+    encoder: SpectralRetrievalEncoder,
+    device: str = "cpu",
+    batch_size: int = 128,
+    n_bins: int = 1024,
 ) -> np.ndarray:
-    """Compute fused MS-BART encoder latent vectors of shape (len(df), D_latent)."""
-    extractor = MSBARTLatentExtractor(
-        msbart_model=msbart_model,
-        num_layers_to_fuse=num_layers_to_fuse,
-        freeze=True,
-    ).to(device)
-    extractor.eval()
-
-    texts = format_spectrum_inputs(df)
-    all_latents = []
-    amp_dtype = torch.bfloat16 if (device == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
-
-    for start in range(0, len(texts), batch_size):
-        batch_texts = texts[start : start + batch_size]
-        enc = tokenizer(
-            batch_texts,
-            padding=True,
-            truncation=True,
-            max_length=max_length,
-            return_tensors="pt",
-        )
-        input_ids = enc["input_ids"].to(device)
-        attention_mask = enc["attention_mask"].to(device)
-
-        with torch.autocast(device_type="cuda", dtype=amp_dtype, enabled=(use_amp and device == "cuda")):
-            latent = extractor.encode_batch(input_ids=input_ids, attention_mask=attention_mask)
-
-        all_latents.append(latent.float().cpu().numpy())
-
-    return np.vstack(all_latents).astype(np.float32) if all_latents else np.zeros((0, 1), dtype=np.float32)
+  feats = np.stack(
+      [featurize_spectrum_row(row, n_bins=n_bins) for _, row in df.iterrows()],
+      axis=0,
+  )
+  out = []
+  for start in range(0, len(feats), batch_size):
+    batch = torch.from_numpy(feats[start : start + batch_size]).to(device)
+    out.append(encoder(batch).cpu().numpy())
+  return np.concatenate(out, axis=0) if out else np.zeros((0, 256), dtype=np.float32)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Extract MS-BART latent features for CASMI spectra.")
-    parser.add_argument("--input-parquet", required=True)
-    parser.add_argument("--msbart-dir", required=True)
-    parser.add_argument("--output-npy", required=True)
-    parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--max-length", type=int, default=512)
-    parser.add_argument("--num-layers", type=int, default=3)
-    parser.add_argument("--shard-idx", type=int, default=0)
-    parser.add_argument("--num-shards", type=int, default=1)
-    args = parser.parse_args()
+  parser = argparse.ArgumentParser()
+  parser.add_argument("--input-parquet", required=True)
+  parser.add_argument("--output-npy", required=True)
+  parser.add_argument("--ckpt-path", default="")
+  parser.add_argument("--batch-size", type=int, default=128)
+  parser.add_argument("--n-bins", type=int, default=1024)
+  parser.add_argument("--embed-dim", type=int, default=256)
+  args = parser.parse_args()
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    df = pd.read_parquet(args.input_parquet)
-
-    if args.num_shards > 1:
-        df = df.iloc[args.shard_idx :: args.num_shards].reset_index(drop=True)
-
-    model, tokenizer = load_msbart_bundle(args.msbart_dir, device=device)
-    latents = extract_latents_for_df(
-        df=df,
-        msbart_model=model,
-        tokenizer=tokenizer,
-        device=device,
-        batch_size=args.batch_size,
-        max_length=args.max_length,
-        num_layers_to_fuse=args.num_layers,
-    )
-
-    os.makedirs(os.path.dirname(os.path.abspath(args.output_npy)), exist_ok=True)
-    np.save(args.output_npy, latents)
-    print(f"Saved latents {latents.shape} to {args.output_npy}")
+  device = "cuda" if torch.cuda.is_available() else "cpu"
+  df = pd.read_parquet(args.input_parquet)
+  encoder = load_retrieval_encoder(
+      ckpt_path=args.ckpt_path or None,
+      device=device,
+      in_dim=args.n_bins,
+      embed_dim=args.embed_dim,
+  )
+  embs = extract_spectral_embeddings(
+      df=df,
+      encoder=encoder,
+      device=device,
+      batch_size=args.batch_size,
+      n_bins=args.n_bins,
+  )
+  out_path = Path(args.output_npy)
+  out_path.parent.mkdir(parents=True, exist_ok=True)
+  np.save(out_path, embs)
+  print(f"Saved spectral embeddings {embs.shape} to {out_path}")
 
 
 if __name__ == "__main__":
-    main()
+  main()
