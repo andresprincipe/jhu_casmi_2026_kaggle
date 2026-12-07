@@ -85,3 +85,48 @@ python kaggle_push.py --dry-run          # stage the files, upload nothing
 
 Use `--working-dir PATH` if training wrote to a non-default location. In a
 Kaggle notebook the files appear under `/kaggle/input/<dataset-slug>/`.
+
+### Retrieval assets
+
+```bash
+python kaggle_push.py --retrieval --dry-run  # preview without uploading
+python kaggle_push.py --retrieval            # upload retrieval assets
+python kaggle_push.py --retrieval --code-only
+python kaggle_push.py --retrieval --checkpoint-only
+python kaggle_push.py --retrieval --latents-only
+```
+
+| Dataset | Contents |
+| --- | --- |
+| `<username>/casmi26-retrieval-code` | `msbart.py`, `retrieval.py`, `casmi_model_utils.py`, `casmi_processing.py` |
+| `<username>/casmi26-retrieval-checkpoint` | `mist_msg.pt`, or the file supplied by `--ckpt-file PATH` |
+| `<username>/casmi26-retrieval-latents` | Contents of `<working-dir>/msbart_latents/`, preserving subdirectories |
+| `<username>/casmi26-retrieval-model` | Contents of the latest run under `<working-dir>/retrieval_checkpoints/`, if one exists |
+
+The latent directory is uploaded directly, rather than duplicated for staging;
+Kagglehub excludes its standard ignored directories. The code and MIST
+checkpoint are staged in `retrieval_code_upload/` and
+`retrieval_checkpoint_upload/`, leaving the de novo `code_upload/` separate.
+The default MIST checkpoint must be named `mist_msg.pt`; use `--ckpt-file` to
+choose another. A full push warns if no trained retrieval run exists. The
+latest run is selected by checkpoint modification time. The three `--*-only`
+options upload only the indicated dataset, not the trained retrieval model.
+
+Attach the datasets and competition data to the offline Kaggle notebook. Their
+files are available under `/kaggle/input/<dataset-slug>/`; add the code dataset
+to `sys.path` to import the modules. Offline inference also needs compatible
+installed Python packages, a trained retrieval checkpoint, and a candidate
+pool (the training code builds it from competition training SMILES). The
+current retrieval notebook generates latents but is not an inference notebook.
+The optional MS-BART tokenizer is not used by the current latent extractor.
+
+The retrieval notebook uses the attached checkpoint dataset on Kaggle. Elsewhere,
+it downloads the dataset with `kagglehub`, using the configured Kaggle username.
+If the dataset belongs to another account, set `KAGGLE_CHECKPOINT_DATASET` to
+`owner/casmi26-retrieval-checkpoint` before running the data-preparation cell.
+
+The MIST checkpoint does not contain all parameters of the current
+`FrigidSpectraEncoder`: its output projection is newly initialized when the
+extractor is loaded. Consequently, the MIST weights alone do not reproduce
+previously generated latents; save and reuse the complete extractor state when
+consistent new embeddings are needed.
