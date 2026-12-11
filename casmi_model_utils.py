@@ -2,10 +2,11 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import Dataset
 import lightning as L
 
-from retrieval import rank_candidates_for_spectrum
+from retrieval import CandidatePool, rank_candidates_for_spectrum
+
 
 class MSBARTLatentExtractor(nn.Module):
     """Extracts and fuses multi-layer MS-BART encoder representations into a fixed vector."""
@@ -172,9 +173,21 @@ class RetrievalLightningModel(L.LightningModule):
     def on_validation_epoch_end(self):
         if not self.val_rows or self.candidate_pool is None:
             return
+
         self.eval()
         reciprocal_ranks = []
         with torch.no_grad():
+            pool_mol_t = torch.as_tensor(
+                self.candidate_pool.mol_features, dtype=torch.float32, device=self.device
+            )
+            # Encode all pool candidates into the shared 256-d normalized space once per epoch
+            pool_embeds_np = self.encode_molecule(pool_mol_t).cpu().numpy()
+            projected_pool = CandidatePool(
+                canonical_smiles=self.candidate_pool.canonical_smiles,
+                exact_masses=self.candidate_pool.exact_masses,
+                mol_features=pool_embeds_np,
+            )
+
             for row in self.val_rows:
                 latent_t = torch.as_tensor(
                     row["msbart_latent"], dtype=torch.float32, device=self.device
@@ -185,7 +198,7 @@ class RetrievalLightningModel(L.LightningModule):
                 spec_vec = self.encode_spectrum(latent_t, meta_t).squeeze(0).cpu().numpy()
 
                 preds = rank_candidates_for_spectrum(
-                    pool=self.candidate_pool,
+                    pool=projected_pool,
                     spec_query_vec=spec_vec,
                     target_neutral_mass=float(row["neutral_mass"]),
                     top_k=25,
