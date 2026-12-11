@@ -131,19 +131,76 @@ class RetrievalNotebookSetupTests(unittest.TestCase):
   def test_latent_generation_uses_the_downloaded_checkpoint(self):
     self.checkpoint.parent.mkdir(parents=True)
     self.checkpoint.write_bytes(b"checkpoint")
-    (self.work / "train.parquet").touch()
+    sample = self.work / "msbart_latents/diag_train_64.parquet"
+    sample.parent.mkdir()
+    sample.write_bytes(b"existing sample")
     self.namespace.update({
         "MS_BART_DIR": self.root / "MS-BART",
     })
-    numpy = types.SimpleNamespace(load=lambda *args, **kwargs: types.SimpleNamespace(shape=(1, 512), dtype="float32"))
-    torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
-    modules = {"numpy": numpy, "pandas": types.ModuleType("pandas"), "torch": torch}
-    with mock.patch.dict(sys.modules, modules), \
-         mock.patch.object(subprocess, "run") as command, \
+    result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+    with mock.patch.object(subprocess, "run", return_value=result) as command, \
          contextlib.redirect_stdout(io.StringIO()):
       exec(compile(cell_source("214b3293"), "latent cell", "exec"), self.namespace)
     args = command.call_args.args[0]
     self.assertEqual(args[args.index("--ckpt-path") + 1], str(self.checkpoint))
+    self.assertEqual(args[args.index("--input-parquet") + 1], str(sample))
+    self.assertEqual(sample.read_bytes(), b"existing sample")
+    self.assertEqual(
+        self.namespace["out_npy_path"],
+        self.work / "msbart_latents/diag_train_64_debug_latents.npy",
+    )
+
+  def test_diagnostic_reuses_existing_sample(self):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    sample = self.work / "msbart_latents/diag_train_64.parquet"
+    sample.parent.mkdir()
+    pq.write_table(pa.table({"ms2_mzs": [[1.0, 2.0]]}), sample)
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+      exec(compile(cell_source("3df6c67a"), "diagnostic cell", "exec"), self.namespace)
+    self.assertEqual(len(self.namespace["df_diag"]), 1)
+    self.assertIn("ms2_mzs", output.getvalue())
+
+  def test_diagnostic_reads_training_data_before_sample_exists(self):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    pq.write_table(pa.table({"ms2_mzs": [[float(i)] for i in range(100)]}), self.work / "train.parquet")
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+      exec(compile(cell_source("3df6c67a"), "diagnostic cell", "exec"), self.namespace)
+    self.assertEqual(len(self.namespace["df_diag"]), 64)
+    self.assertIn("Sample not found", output.getvalue())
+    self.assertFalse(self.namespace["sample_parquet_path"].exists())
+
+  def test_latent_generation_creates_sample_from_training_data(self):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    self.checkpoint.parent.mkdir(parents=True)
+    self.checkpoint.write_bytes(b"checkpoint")
+    pq.write_table(pa.table({"value": list(range(100))}), self.work / "train.parquet")
+    self.namespace["MS_BART_DIR"] = self.root / "MS-BART"
+    result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+    with mock.patch.object(subprocess, "run", return_value=result), \
+         contextlib.redirect_stdout(io.StringIO()):
+      exec(compile(cell_source("214b3293"), "latent cell", "exec"), self.namespace)
+    self.assertEqual(pq.read_table(self.namespace["sample_parquet_path"])["value"].to_pylist(), list(range(64)))
+
+  def test_latent_generation_surfaces_extractor_failure(self):
+    self.checkpoint.parent.mkdir(parents=True)
+    self.checkpoint.touch()
+    sample = self.work / "msbart_latents/diag_train_64.parquet"
+    sample.parent.mkdir()
+    sample.touch()
+    self.namespace["MS_BART_DIR"] = self.root / "MS-BART"
+    result = subprocess.CompletedProcess([], 1, stdout="", stderr="extractor failed")
+    with mock.patch.object(subprocess, "run", return_value=result), \
+         contextlib.redirect_stdout(io.StringIO()), \
+         contextlib.redirect_stderr(io.StringIO()) as stderr:
+      with self.assertRaises(subprocess.CalledProcessError):
+        exec(compile(cell_source("214b3293"), "latent cell", "exec"), self.namespace)
+    self.assertIn("extractor failed", stderr.getvalue())
 
   def test_latent_generation_fails_when_checkpoint_missing(self):
     self.namespace["MS_BART_DIR"] = self.root / "MS-BART"
