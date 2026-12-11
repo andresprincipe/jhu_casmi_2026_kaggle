@@ -2,6 +2,7 @@ import argparse
 import ast
 import json
 from pathlib import Path
+import time
 import numpy as np
 import pandas as pd
 import torch
@@ -203,8 +204,8 @@ class FrigidSpectraEncoder(nn.Module):
 
     peak_feats = self._build_peak_tensor(binned_x)
     if self.debug_forward:
-      print(self._tensor_stats("IN:binned_x", binned_x))
-      print(self._tensor_stats("IN:peak_feats", peak_feats))
+      print(self._tensor_stats("IN:binned_x", binned_x), flush=True)
+      print(self._tensor_stats("IN:peak_feats", peak_feats), flush=True)
 
     h = F.gelu(enc0.intermediate_layer.input_layer(peak_feats))
     for layer in enc0.intermediate_layer.layers:
@@ -223,7 +224,7 @@ class FrigidSpectraEncoder(nn.Module):
       h = attn_block(h)
 
     if self.debug_forward:
-      print(self._tensor_stats("MID:after_attn_h", h))
+      print(self._tensor_stats("MID:after_attn_h", h), flush=True)
 
     pooled = h.mean(dim=1)  # (B, 640)
     bottleneck_vec = enc1(pooled)  # (B, 2048)
@@ -239,7 +240,7 @@ class FrigidSpectraEncoder(nn.Module):
     emb = self.out_proj(combined)
 
     if self.debug_forward:
-      print(self._tensor_stats("PRE-NORM:emb", emb))
+      print(self._tensor_stats("PRE-NORM:emb", emb), flush=True)
       # Only print on the first batch to avoid flooding logs
       self.debug_forward = False
 
@@ -394,11 +395,12 @@ def load_frigid_mist_extractor(
         matched = len(cleaned) - len(incompatible.unexpected_keys)
         print(
             f"Loaded {matched}/{len(cleaned)} checkpoint tensors into"
-            " FrigidSpectraEncoder"
+            " FrigidSpectraEncoder",
+            flush=True,
         )
         if debug:
-          print("[DIAG CKPT] missing_keys:", incompatible.missing_keys)
-          print("[DIAG CKPT] unexpected_keys:", incompatible.unexpected_keys)
+          print("[DIAG CKPT] missing_keys:", incompatible.missing_keys, flush=True)
+          print("[DIAG CKPT] unexpected_keys:", incompatible.unexpected_keys, flush=True)
         return encoder.to(device).eval(), True
 
       fallback = FallbackSpectralEncoder(in_dim=in_dim, out_dim=out_dim)
@@ -418,6 +420,7 @@ def extract_features(
     n_bins: int = 1024,
     debug: bool = False,
 ) -> np.ndarray:
+  t_start = time.perf_counter()
   binned_list = []
   nonzero_rows = 0
   for _, r in df.iterrows():
@@ -431,17 +434,28 @@ def extract_features(
       if binned_list
       else np.zeros((0, n_bins), dtype=np.float32)
   )
-  if debug and len(feats) > 0:
+  total_rows = len(feats)
+  print(
+      f"[extract_features] Binned {total_rows} spectra "
+      f"(nonzero={nonzero_rows}/{total_rows}) in {time.perf_counter() - t_start:.2f}s; "
+      f"running model on {device} (batch_size={batch_size})...",
+      flush=True,
+  )
+
+  if debug and total_rows > 0:
     diff01 = (
-        float(np.max(np.abs(feats[0] - feats[1]))) if len(feats) > 1 else -1.0
+        float(np.max(np.abs(feats[0] - feats[1]))) if total_rows > 1 else -1.0
     )
     print(
-        f"[DIAG BINNED] rows={len(feats)} nonzero_rows={nonzero_rows}/{len(feats)} "
-        f"max_val={feats.max():.6f} row0_vs_row1_max_diff={diff01:.6e}"
+        f"[DIAG BINNED] rows={total_rows} nonzero_rows={nonzero_rows}/{total_rows} "
+        f"max_val={feats.max():.6f} row0_vs_row1_max_diff={diff01:.6e}",
+        flush=True,
     )
 
   chunks = []
-  for i in range(0, len(feats), batch_size):
+  total_batches = (total_rows + max(batch_size, 1) - 1) // max(batch_size, 1)
+  log_every_batches = max(1, total_batches // 5)
+  for batch_idx, i in enumerate(range(0, total_rows, batch_size), start=1):
     xb = torch.from_numpy(feats[i : i + batch_size]).to(device)
     out = model(xb)
     tensor_out = _extract_tensor_from_output(out).float()
@@ -457,10 +471,27 @@ def extract_features(
       print(
           f"[DIAG PRE-NORM:extractor] shape={tuple(t_cpu.shape)} "
           f"min={t_cpu.min().item():.6e} max={t_cpu.max().item():.6e} "
-          f"std={t_cpu.std().item():.6e} diff(0,1)={diff01:.6e}"
+          f"std={t_cpu.std().item():.6e} diff(0,1)={diff01:.6e}",
+          flush=True,
       )
     tensor_out = F.normalize(tensor_out, p=2, dim=-1)
     chunks.append(tensor_out.cpu().numpy())
+
+    if (
+        batch_idx == 1
+        or batch_idx % log_every_batches == 0
+        or batch_idx == total_batches
+    ):
+      done_rows = min(i + batch_size, total_rows)
+      elapsed = max(time.perf_counter() - t_start, 1e-6)
+      rate = done_rows / elapsed
+      print(
+          f"[extract_features] Progress: {done_rows}/{total_rows} rows "
+          f"(batch {batch_idx}/{total_batches}) | {rate:.1f} rows/s | "
+          f"{elapsed:.1f}s elapsed",
+          flush=True,
+      )
+
   return (
       np.concatenate(chunks, axis=0)
       if chunks
@@ -510,7 +541,7 @@ def main():
 
   tokenizer = load_local_tokenizer(args.msbart_dir)
   if tokenizer is not None:
-    print(f"Loaded MS-BART tokenizer (vocab_size={len(tokenizer)})")
+    print(f"Loaded MS-BART tokenizer (vocab_size={len(tokenizer)})", flush=True)
 
   device = _resolve_device(args.device)
   df = pd.read_parquet(args.input_parquet)
@@ -524,7 +555,8 @@ def main():
   )
   print(
       f"Feature extractor ready on {device}"
-      f" (loaded_checkpoint_model={used_ckpt_model})"
+      f" (loaded_checkpoint_model={used_ckpt_model})",
+      flush=True,
   )
 
   embs = extract_features(
@@ -538,7 +570,7 @@ def main():
   out_file = Path(args.output_npy)
   out_file.parent.mkdir(parents=True, exist_ok=True)
   np.save(out_file, embs)
-  print(f"Saved {embs.shape} features to {out_file}")
+  print(f"Saved {embs.shape} features to {out_file}", flush=True)
 
 
 if __name__ == "__main__":

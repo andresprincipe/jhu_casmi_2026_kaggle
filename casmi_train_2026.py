@@ -1,5 +1,6 @@
 import argparse
 import os
+import pickle
 import shutil
 import sys
 
@@ -21,6 +22,7 @@ if REPO_DIR not in sys.path:
 
 from casmi_model_utils import CASMIRetrievalDataset, RetrievalLightningModel
 from retrieval import build_candidate_pool
+from retrieval import CandidatePool
 
 COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"
 
@@ -37,6 +39,11 @@ def parse_args():
     parser.add_argument("--val-latents-path", required=True)
     parser.add_argument("--train-parquet", default=None)
     parser.add_argument("--val-parquet", default=None)
+    parser.add_argument(
+        "--coconut-dir",
+        default=None,
+        help="Path to prvsiyan/coconut-casmi26-candidates dataset directory.",
+    )
     parser.add_argument(
         "--no-latents",
         action="store_true",
@@ -80,6 +87,37 @@ def build_meta_feats(df: pd.DataFrame) -> np.ndarray:
     log_mz = np.log1p(np.clip(mz, 0.0, None))
     norm_mz = mz / 1000.0
     return np.stack([norm_mz, log_mz], axis=1)
+
+
+def load_coconut_candidates(coconut_dir: str) -> tuple[list[str], np.ndarray]:
+    """Load SMILES and neutral monoisotopic masses from prvsiyan/coconut-casmi26-candidates."""
+    meta_path = os.path.join(coconut_dir, "coco_meta.pkl")
+    mass_path = os.path.join(coconut_dir, "coco_mass.npy")
+
+    with open(meta_path, "rb") as f:
+        meta = pickle.load(f)
+    masses = np.load(mass_path)
+
+    if isinstance(meta, dict):
+        raw_smiles = meta.get("smiles")
+    else:
+        raw_smiles = getattr(meta, "smiles", None)
+
+    if raw_smiles is None:
+        raise KeyError(
+            f"Could not find 'smiles' in coco_meta.pkl; available keys/attrs: "
+            f"{list(meta.keys()) if isinstance(meta, dict) else dir(meta)}"
+        )
+
+    smiles_list = []
+    mass_list = []
+    for smi, mass in zip(raw_smiles, masses):
+        canon = canonicalize(smi)
+        if canon is not None:
+            smiles_list.append(canon)
+            mass_list.append(float(mass))
+
+    return smiles_list, np.asarray(mass_list, dtype=np.float64)
 
 
 def _prepare_df(df: pd.DataFrame) -> pd.DataFrame:
@@ -153,8 +191,20 @@ def main():
     train_meta = build_meta_feats(train_df)
     val_meta = build_meta_feats(val_df)
 
-    # Candidate pool built from unique training SMILES
-    pool = build_candidate_pool(train_df["canonical_smiles"].tolist(), fp_fn=smiles_to_morgan_fp)
+    # Candidate pool built from unique training SMILES (+ optional COCONUT candidates)
+    pool_smiles = train_df["canonical_smiles"].tolist()
+    if args.coconut_dir:
+        default_pool_cache = os.path.join(args.working_dir, "candidate_pool_cache.npz")
+        cache_path = args.pool_cache or default_pool_cache
+
+        default_coconut_dir = os.path.join(args.working_dir, "coconut-casmi26-candidates")
+        coconut_dir = args.coconut_dir or (
+        default_coconut_dir if os.path.isdir(default_coconut_dir) else None
+    )
+
+    dedup_pool_smiles = list(dict.fromkeys(pool_smiles))
+    pool = build_candidate_pool(dedup_pool_smiles, fp_fn=smiles_to_morgan_fp)
+
     smi_to_feat = dict(zip(pool.canonical_smiles, pool.mol_features))
     mol_feat_dim = pool.mol_features.shape[1]
 
