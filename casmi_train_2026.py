@@ -3,11 +3,13 @@ import os
 import shutil
 import sys
 
+import kagglehub
 import lightning as L
 from lightning.pytorch.callbacks import ModelCheckpoint
 import numpy as np
 import pandas as pd
 from rdkit import Chem, RDLogger
+from rdkit.Chem import AllChem
 import rdkit.rdBase as rkrb
 from sklearn.model_selection import train_test_split
 import torch
@@ -33,6 +35,13 @@ def parse_args():
     parser.add_argument("--working-dir", default="./kaggle/working")
     parser.add_argument("--train-latents-path", required=True)
     parser.add_argument("--val-latents-path", required=True)
+    parser.add_argument("--train-parquet", default=None)
+    parser.add_argument("--val-parquet", default=None)
+    parser.add_argument(
+        "--no-latents",
+        action="store_true",
+        help="Zero out loaded MS-BART latents for a matched no-latent baseline.",
+    )
     args, _ = parser.parse_known_args()
     return args
 
@@ -45,9 +54,14 @@ def select_device():
     return "cpu", 1
 
 
-def smiles_to_morgan_fp(mol, radius: int = 2, n_bits: int = 2048) -> np.ndarray:
-    from rdkit.Chem import AllChem
+def resolve_runtime_config(accelerator: str):
+    is_mps = accelerator == "mps"
+    num_workers = 0 if is_mps else 2
+    enable_progress_bar = is_mps
+    return num_workers, enable_progress_bar
 
+
+def smiles_to_morgan_fp(mol, radius: int = 2, n_bits: int = 2048) -> np.ndarray:
     fp = AllChem.GetMorganFingerprintAsBitVect(mol, radius, nBits=n_bits)
     arr = np.zeros((n_bits,), dtype=np.float32)
     AllChem.DataStructs.ConvertToNumpyArray(fp, arr)
@@ -68,8 +82,23 @@ def build_meta_feats(df: pd.DataFrame) -> np.ndarray:
     return np.stack([norm_mz, log_mz], axis=1)
 
 
-def load_splits(working_dir: str):
-    import kagglehub
+def _prepare_df(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    if "ingest_lib" in df.columns:
+        df = df[df["ingest_lib"] != "enveda-180"]
+    df["canonical_smiles"] = df["normalized_smiles"].map(canonicalize)
+    return df.dropna(subset=["canonical_smiles"]).reset_index(drop=True)
+
+
+def load_splits(
+    working_dir: str,
+    train_parquet_path: str | None = None,
+    val_parquet_path: str | None = None,
+):
+    if train_parquet_path and val_parquet_path:
+        train_df = _prepare_df(pd.read_parquet(train_parquet_path))
+        val_df = _prepare_df(pd.read_parquet(val_parquet_path))
+        return train_df, val_df
 
     comp_dir = kagglehub.competition_download(COMPETITION)
     os.makedirs(working_dir, exist_ok=True)
@@ -105,10 +134,19 @@ def main():
     rkrb.DisableLog("rdApp.error")
 
     accelerator, devices = select_device()
-    train_df, val_df = load_splits(args.working_dir)
+    num_workers, enable_progress_bar = resolve_runtime_config(accelerator)
+
+    train_df, val_df = load_splits(
+        args.working_dir,
+        train_parquet_path=args.train_parquet,
+        val_parquet_path=args.val_parquet,
+    )
 
     train_latents = np.load(args.train_latents_path).astype(np.float32)
     val_latents = np.load(args.val_latents_path).astype(np.float32)
+    if args.no_latents:
+        train_latents = np.zeros_like(train_latents)
+        val_latents = np.zeros_like(val_latents)
     assert len(train_latents) == len(train_df), "train_latents length mismatch"
     assert len(val_latents) == len(val_df), "val_latents length mismatch"
 
@@ -156,8 +194,19 @@ def main():
         for i in range(len(val_df))
     ]
 
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=True)
-    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False)
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=args.batch_size,
+        num_workers=num_workers,
+        shuffle=True,
+        drop_last=True,
+    )
+    val_loader = DataLoader(
+        val_ds,
+        batch_size=args.batch_size,
+        num_workers=num_workers,
+        shuffle=False,
+    )
 
     model = RetrievalLightningModel(
         msbart_latent_dim=train_latents.shape[1],
@@ -184,6 +233,7 @@ def main():
         accelerator=accelerator,
         devices=devices,
         callbacks=[ckpt_cb],
+        enable_progress_bar=enable_progress_bar,
         log_every_n_steps=50,
     )
     trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)

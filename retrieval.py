@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import numpy as np
 from rdkit import Chem
+from rdkit.Chem import Descriptors
 
 
 @dataclass
@@ -8,7 +9,6 @@ class CandidatePool:
     canonical_smiles: list[str]
     exact_masses: np.ndarray  # shape: (M,)
     mol_features: np.ndarray  # shape: (M, D_mol), e.g., Morgan FP / embeddings
-
 
 def build_candidate_pool(smiles_list: list[str], fp_fn) -> CandidatePool:
     """Deduplicate valid canonical SMILES and precompute exact mass + molecular features."""
@@ -28,7 +28,7 @@ def build_candidate_pool(smiles_list: list[str], fp_fn) -> CandidatePool:
             continue
         seen.add(c_smi)
         clean_smiles.append(c_smi)
-        masses.append(Chem.Descriptors.ExactMolWt(mol))
+        masses.append(Descriptors.ExactMolWt(mol))
         feats.append(fp_fn(mol))
 
     return CandidatePool(
