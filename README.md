@@ -10,7 +10,7 @@
 | `casmi_processing.py` | Processes spectra and tokenizes molecular SMILES. |
 | `casmi_submit_2026.ipynb` | Kaggle submission and prediction notebook. |
 | `casmi_train_2026.ipynb` | Notebook workflow for training the model. |
-| `casmi_train_2026.py` | Command-line training script; saves checkpoints and optionally uploads them to Kaggle. |
+| `casmi_train_2026.py` | Command-line retrieval training script; reads local inputs and saves checkpoints. |
 | `denovo.py` | PyTorch Lightning de novo model and training logic. |
 | `kaggle_pull.py` | Downloads or stages Kaggle data sources for retrieval training. |
 | `kaggle_push.py` | Pushes retrieval code, latents, and checkpoints to Kaggle datasets. |
@@ -40,7 +40,11 @@ an always-on remote machine or cloud VM, from the project directory with `.venv`
 activated:
 
 ```bash
-nohup python -u casmi_train_2026.py --max-epochs 3 > train.log 2>&1 < /dev/null &
+nohup python -u casmi_train_2026.py --max-epochs 3 \
+  --train-parquet kaggle/working/msbart_latents/train_split.parquet \
+  --val-parquet kaggle/working/msbart_latents/val_split.parquet \
+  --train-latents-path kaggle/working/msbart_latents/train_latents.npy \
+  --val-latents-path kaggle/working/msbart_latents/val_latents.npy > train.log 2>&1 < /dev/null &
 echo $! > train.pid
 ```
 
@@ -56,13 +60,17 @@ a remote machine that stays awake.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--max-epochs N` | `1` | Number of training epochs |
-| `--run-name NAME` | `tutorial_notebook` | Name used for checkpoint and log folders |
+| `--max-epochs N` | `3` | Number of training epochs |
+| `--run-name NAME` | `msbart_retrieval_alt` | Name used for checkpoint and log folders |
 | `--working-dir PATH` | `./kaggle/working` | Where data, checkpoints, and logs are written |
-| `--no-upload` | off | Train only; skip the Kaggle uploads |
+| `--train-parquet PATH`, `--val-parquet PATH` | unset | Matching local training and validation splits; provide both or neither |
+| `--train-latents-path PATH`, `--val-latents-path PATH` | required | Latent arrays aligned with the selected splits |
+| `--coconut-dir PATH` | `<working-dir>/coconut-casmi26-candidates` if present | Local COCONUT candidate data |
 
-Pass options after the script name. Hyperparameters and the training-set cap are
-configured in `casmi_train_2026.py`.
+Training does not download data. Run `kaggle_pull.py` first. If split paths are
+omitted, training splits the locally prepared `<working-dir>/train.parquet`;
+the supplied latent arrays must correspond to those splits. If COCONUT is not
+present and `--coconut-dir` is omitted, training uses only training SMILES.
 
 ## Pulling data with `kaggle_pull.py`
 

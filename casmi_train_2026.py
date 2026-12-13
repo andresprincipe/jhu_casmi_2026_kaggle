@@ -1,9 +1,7 @@
 import argparse
 import os
 import pickle
-import shutil
 import sys
-import kagglehub
 import lightning as L
 from lightning.pytorch.callbacks import ModelCheckpoint
 import numpy as np
@@ -23,9 +21,6 @@ from casmi_model_utils import CASMIRetrievalDataset, RetrievalLightningModel
 from retrieval import build_candidate_pool
 from retrieval import CandidatePool
 
-COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"
-COCONUT_DATASET = "prvsiyan/coconut-casmi26-candidates"
-
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-name", default="msbart_retrieval_alt")
@@ -44,11 +39,6 @@ def parse_args():
         help="Path to prvsiyan/coconut-casmi26-candidates dataset directory.",
     )
     parser.add_argument(
-        "--download-coconut",
-        action="store_true",
-        help="Download prvsiyan/coconut-casmi26-candidates via kagglehub if not already present.",
-    )
-    parser.add_argument(
         "--pool-cache",
         default=None,
         help="Optional path to cache candidate pool arrays.",
@@ -58,8 +48,7 @@ def parse_args():
         action="store_true",
         help="Zero out loaded MS-BART latents for a matched no-latent baseline.",
     )
-    args, _ = parser.parse_known_args()
-    return args
+    return parser.parse_args()
 
 
 def select_device():
@@ -98,25 +87,15 @@ def build_meta_feats(df: pd.DataFrame) -> np.ndarray:
     return np.stack([norm_mz, log_mz], axis=1)
 
 
-def resolve_coconut_dir(coconut_dir: str | None, working_dir: str, download: bool = False) -> str | None:
-    """Resolve local COCONUT directory or download from Kaggle via kagglehub."""
-    if coconut_dir and os.path.isdir(coconut_dir):
+def resolve_coconut_dir(coconut_dir: str | None, working_dir: str) -> str | None:
+    """Resolve an explicitly supplied or locally prepared COCONUT directory."""
+    if coconut_dir:
+        if not os.path.isdir(coconut_dir):
+            raise FileNotFoundError(f"COCONUT directory not found: {coconut_dir}. Run kaggle_pull.py first.")
         return coconut_dir
-
     default_coconut_dir = os.path.join(working_dir, "coconut-casmi26-candidates")
     if os.path.isdir(default_coconut_dir):
         return default_coconut_dir
-
-    if download or coconut_dir:
-        downloaded_path = kagglehub.dataset_download(COCONUT_DATASET)
-        os.makedirs(default_coconut_dir, exist_ok=True)
-        for fname in os.listdir(downloaded_path):
-            src = os.path.join(downloaded_path, fname)
-            dst = os.path.join(default_coconut_dir, fname)
-            if os.path.isfile(src) and not os.path.exists(dst):
-                shutil.copy2(src, dst)
-        return default_coconut_dir
-
     return None
 
 def load_coconut_candidates(coconut_dir: str) -> tuple[list[str], np.ndarray]:
@@ -162,22 +141,19 @@ def load_splits(
     train_parquet_path: str | None = None,
     val_parquet_path: str | None = None,
 ):
+    if bool(train_parquet_path) != bool(val_parquet_path):
+        raise ValueError("Provide both --train-parquet and --val-parquet, or neither.")
     if train_parquet_path and val_parquet_path:
         train_df = _prepare_df(pd.read_parquet(train_parquet_path))
         val_df = _prepare_df(pd.read_parquet(val_parquet_path))
         return train_df, val_df
 
-    comp_dir = kagglehub.competition_download(COMPETITION)
-    os.makedirs(working_dir, exist_ok=True)
-    for name in ("train.parquet", "test.parquet", "sample_submission.csv"):
-        src = os.path.join(comp_dir, name)
-        dst = os.path.join(working_dir, name)
-        if os.path.exists(src) and not os.path.exists(dst):
-            shutil.copy(src, dst)
-
+    train_path = os.path.join(working_dir, "train.parquet")
+    if not os.path.isfile(train_path):
+        raise FileNotFoundError(f"Training data not found: {train_path}. Run kaggle_pull.py first.")
     needed = ["ingest_lib", "inchikey14", "normalized_smiles", "precursor_mz"]
     all_df = pd.read_parquet(
-        os.path.join(working_dir, "train.parquet"),
+        train_path,
         columns=needed,
         filters=[("ingest_lib", "!=", "enveda-180")],
     )
@@ -225,7 +201,6 @@ def main():
     coconut_dir = resolve_coconut_dir(
         coconut_dir=args.coconut_dir,
         working_dir=args.working_dir,
-        download=args.download_coconut,
     )
     if coconut_dir:
         coconut_smiles, _ = load_coconut_candidates(coconut_dir)
@@ -236,7 +211,7 @@ def main():
         )
     else:
         print(
-            "[COCONUT] No COCONUT directory found or downloaded; using train_df SMILES only.",
+            "[COCONUT] No local COCONUT directory found; using train_df SMILES only. Run kaggle_pull.py to prepare it.",
             flush=True,
         )
 
