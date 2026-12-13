@@ -9,7 +9,7 @@
 | `casmi_eval_2026.py` | Compares retrieval checkpoints on a shared validation pool. |
 | `casmi_model_utils.py` | Dataset, data module, and neural-network component definitions. |
 | `casmi_processing.py` | Processes spectra and tokenizes molecular SMILES. |
-| `casmi_submit_2026.ipynb` | Kaggle submission and prediction notebook. |
+| `casmi-retrieval-submit-2026.ipynb` | Retrieval prediction and submission notebook, intended to run on Kaggle. |
 | `casmi_train_2026.ipynb` | Notebook workflow for training the model. |
 | `casmi_train_2026.py` | Command-line retrieval training script; reads local inputs and saves checkpoints. |
 | `denovo.py` | PyTorch Lightning de novo model and training logic. |
@@ -56,7 +56,7 @@ is present.
 | --- | --- | --- |
 | CASMI competition `enveda-CASMI26-molecule-id-mass-spectra` | `train.parquet` | Rebuilding the training/validation split or generating latents |
 | COCONUT `prvsiyan/coconut-casmi26-candidates` | `coconut-casmi26-candidates/coco_meta.pkl`, `coconut-casmi26-candidates/coco_mass.npy` | Candidate pool for retrieval training |
-| `<owner>/casmi26-retrieval-latents` | `msbart_latents/train_split.parquet`, `val_split.parquet`, `train_latents.npy`, `val_latents.npy`, `latent_extractor.pt` | Precomputed inputs and their matching extractor; optional if generating latents locally |
+| `<owner>/casmi26-retrieval-latents` | `msbart_latents/train_split.parquet`, `val_split.parquet`, `train_latents.npy`, `val_latents.npy` | Precomputed training inputs; optional if generating latents locally |
 | `<owner>/casmi26-retrieval-checkpoint` | `retrieval_checkpoint_upload/mist_msg.pt` | MIST weights, needed only to regenerate latents |
 
 Set `--owner` to the Kaggle username that owns the two retrieval datasets, or
@@ -82,7 +82,8 @@ array files. Missing or empty required files cause an error rather than
 proceeding with incomplete training data. After preparing the sources, the
 script prints a ready-to-run `casmi_train_2026.py` command. With
 `--skip-latents`, it prints the `msbart.py` command to generate those files
-locally instead.
+locally instead. The pull script does not copy `latent_extractor.pt`; obtain
+the matching extractor separately if it is needed for submission or pushing.
 
 ## Example training workflow
 
@@ -234,20 +235,46 @@ uploader stages a separate temporary copy instead and leaves the source intact;
 temporary staging is removed after upload or dry-run.
 The default MIST checkpoint must be named `mist_msg.pt`; use `--ckpt-file` to
 choose another. A full push warns if no trained retrieval run exists. The
-latest run is selected by checkpoint modification time. The three `--*-only`
+latest run is selected by checkpoint modification time. The four `--*-only`
 options upload only the indicated dataset, not the trained retrieval model.
 
-Attach the datasets and competition data to the offline Kaggle notebook. Their
-files are available under `/kaggle/input/<dataset-slug>/`; add the code dataset
-to `sys.path` to import the modules. Offline inference also needs compatible
-installed Python packages, a trained retrieval checkpoint, and a candidate
-pool. COCONUT data is not re-uploaded by this script; mount its existing Kaggle
-dataset and pass that path with `--coconut-dir` when training. The
-current retrieval notebook generates latents but is not an inference notebook.
-The optional MS-BART tokenizer is not used by the current latent extractor.
+## Kaggle retrieval submission
 
-The retrieval notebook uses the attached checkpoint dataset on Kaggle. Elsewhere,
-it downloads the dataset with `kagglehub`, using the configured Kaggle username.
+`casmi-retrieval-submit-2026.ipynb` is explicitly intended to run as a Kaggle
+notebook. After generating matching training latents and extractor state,
+training the retrieval model, and pushing the assets above, upload the notebook
+to Kaggle and use **Add Input** to attach:
+
+- The CASMI competition data, including `test.parquet` and
+  `sample_submission.csv`.
+- `casmi26-retrieval-code` (`msbart.py` and `retrieval.py`).
+- `casmi26-retrieval-extractor` (`latent_extractor.pt`).
+- `casmi26-retrieval-latents` (`train_split.parquet`).
+- `casmi26-retrieval-model` (a trained retrieval `.ckpt`).
+- `prvsiyan/coconut-casmi26-candidates` (`coco_meta.pkl`; `coco_mass.npy`
+  is checked for matching row count if present). COCONUT is not uploaded by
+  `kaggle_push.py`.
+
+The notebook resolves attached inputs under `/kaggle/input` and can run
+offline. Its Python environment must have compatible dependencies; if RDKit is
+not installed, attach a compatible RDKit wheel dataset so the notebook can
+install it without internet access. Enable a Kaggle GPU for faster inference;
+the notebook uses CUDA when available and otherwise falls back to CPU. The
+MIST checkpoint dataset and MS-BART checkout are not required for submission.
+
+Run the notebook cells in order. It loads the complete extractor state to
+generate and cache test latents at `/kaggle/working/test_latents.npy`, merges
+training-split and COCONUT candidates, and ranks candidates with the trained
+retrieval model. It writes `/kaggle/working/submission.csv` with up to 25
+semicolon-separated SMILES per molecule, using `CCO` when no candidate is
+ranked. Review the notebook's output checks before submitting on Kaggle.
+
+The extractor must be the one used to create the training latents for the
+uploaded retrieval model. Regenerating latents with a new extractor requires
+retraining the retrieval model and pushing the matching artifacts together.
+
+The retrieval training notebook uses the attached checkpoint dataset on Kaggle.
+Elsewhere, it downloads the dataset with `kagglehub`, using the configured Kaggle username.
 If the dataset belongs to another account, set `KAGGLE_CHECKPOINT_DATASET` to
 `owner/casmi26-retrieval-checkpoint` before running the data-preparation cell.
 
