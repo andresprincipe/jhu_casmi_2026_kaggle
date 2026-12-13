@@ -2,7 +2,12 @@ import argparse
 import ast
 import json
 from pathlib import Path
+import sys
 import time
+try:
+  from tqdm import tqdm
+except ImportError:
+  tqdm = None
 import numpy as np
 import pandas as pd
 import torch
@@ -423,7 +428,22 @@ def extract_features(
   t_start = time.perf_counter()
   binned_list = []
   nonzero_rows = 0
-  for _, r in df.iterrows():
+
+  row_iter = df.iterrows()
+  if tqdm is not None and len(df) > 0:
+    row_iter = tqdm(
+        row_iter,
+        total=len(df),
+        desc="Binning spectra",
+        unit="row",
+        file=sys.stdout,
+        ascii=True,
+        dynamic_ncols=False,
+        ncols=80,
+        mininterval=0.5,
+    )
+
+  for _, r in row_iter:
     vec = spectrum_to_binned_vector(r, n_bins=n_bins)
     if np.any(vec != 0):
       nonzero_rows += 1
@@ -453,9 +473,23 @@ def extract_features(
     )
 
   chunks = []
+  batch_starts = range(0, total_rows, batch_size)
   total_batches = (total_rows + max(batch_size, 1) - 1) // max(batch_size, 1)
-  log_every_batches = max(1, total_batches // 5)
-  for batch_idx, i in enumerate(range(0, total_rows, batch_size), start=1):
+  batch_iter = batch_starts
+  if tqdm is not None and total_batches > 0:
+    batch_iter = tqdm(
+        batch_starts,
+        total=total_batches,
+        desc=f"Encoding ({device})",
+        unit="batch",
+        file=sys.stdout,
+        ascii=True,
+        dynamic_ncols=False,
+        ncols=80,
+        mininterval=0.5,
+    )
+
+  for i in batch_iter:
     xb = torch.from_numpy(feats[i : i + batch_size]).to(device)
     out = model(xb)
     tensor_out = _extract_tensor_from_output(out).float()
@@ -476,21 +510,6 @@ def extract_features(
       )
     tensor_out = F.normalize(tensor_out, p=2, dim=-1)
     chunks.append(tensor_out.cpu().numpy())
-
-    if (
-        batch_idx == 1
-        or batch_idx % log_every_batches == 0
-        or batch_idx == total_batches
-    ):
-      done_rows = min(i + batch_size, total_rows)
-      elapsed = max(time.perf_counter() - t_start, 1e-6)
-      rate = done_rows / elapsed
-      print(
-          f"[extract_features] Progress: {done_rows}/{total_rows} rows "
-          f"(batch {batch_idx}/{total_batches}) | {rate:.1f} rows/s | "
-          f"{elapsed:.1f}s elapsed",
-          flush=True,
-      )
 
   return (
       np.concatenate(chunks, axis=0)

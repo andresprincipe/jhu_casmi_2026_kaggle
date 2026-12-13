@@ -3,7 +3,6 @@ import os
 import pickle
 import shutil
 import sys
-
 import kagglehub
 import lightning as L
 from lightning.pytorch.callbacks import ModelCheckpoint
@@ -25,7 +24,7 @@ from retrieval import build_candidate_pool
 from retrieval import CandidatePool
 
 COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"
-
+COCONUT_DATASET = "prvsiyan/coconut-casmi26-candidates"
 
 def parse_args():
     parser = argparse.ArgumentParser()
@@ -43,6 +42,16 @@ def parse_args():
         "--coconut-dir",
         default=None,
         help="Path to prvsiyan/coconut-casmi26-candidates dataset directory.",
+    )
+    parser.add_argument(
+        "--download-coconut",
+        action="store_true",
+        help="Download prvsiyan/coconut-casmi26-candidates via kagglehub if not already present.",
+    )
+    parser.add_argument(
+        "--pool-cache",
+        default=None,
+        help="Optional path to cache candidate pool arrays.",
     )
     parser.add_argument(
         "--no-latents",
@@ -89,36 +98,56 @@ def build_meta_feats(df: pd.DataFrame) -> np.ndarray:
     return np.stack([norm_mz, log_mz], axis=1)
 
 
+def resolve_coconut_dir(coconut_dir: str | None, working_dir: str, download: bool = False) -> str | None:
+    """Resolve local COCONUT directory or download from Kaggle via kagglehub."""
+    if coconut_dir and os.path.isdir(coconut_dir):
+        return coconut_dir
+
+    default_coconut_dir = os.path.join(working_dir, "coconut-casmi26-candidates")
+    if os.path.isdir(default_coconut_dir):
+        return default_coconut_dir
+
+    if download or coconut_dir:
+        downloaded_path = kagglehub.dataset_download(COCONUT_DATASET)
+        os.makedirs(default_coconut_dir, exist_ok=True)
+        for fname in os.listdir(downloaded_path):
+            src = os.path.join(downloaded_path, fname)
+            dst = os.path.join(default_coconut_dir, fname)
+            if os.path.isfile(src) and not os.path.exists(dst):
+                shutil.copy2(src, dst)
+        return default_coconut_dir
+
+    return None
+
 def load_coconut_candidates(coconut_dir: str) -> tuple[list[str], np.ndarray]:
-    """Load SMILES and neutral monoisotopic masses from prvsiyan/coconut-casmi26-candidates."""
-    meta_path = os.path.join(coconut_dir, "coco_meta.pkl")
-    mass_path = os.path.join(coconut_dir, "coco_mass.npy")
+  """Load SMILES and neutral monoisotopic masses from prvsiyan/coconut-casmi26-candidates."""
+  meta_path = os.path.join(coconut_dir, "coco_meta.pkl")
+  mass_path = os.path.join(coconut_dir, "coco_mass.npy")
 
-    with open(meta_path, "rb") as f:
-        meta = pickle.load(f)
-    masses = np.load(mass_path)
+  with open(meta_path, "rb") as f:
+    meta = pickle.load(f)
+  masses = np.load(mass_path, allow_pickle=True)
 
-    if isinstance(meta, dict):
-        raw_smiles = meta.get("smiles")
-    else:
-        raw_smiles = getattr(meta, "smiles", None)
+  if isinstance(meta, dict):
+    raw_smiles = meta.get("smiles")
+  else:
+    raw_smiles = getattr(meta, "smiles", None)
 
-    if raw_smiles is None:
-        raise KeyError(
-            f"Could not find 'smiles' in coco_meta.pkl; available keys/attrs: "
-            f"{list(meta.keys()) if isinstance(meta, dict) else dir(meta)}"
-        )
+  if raw_smiles is None:
+    raise KeyError(
+        f"Could not find 'smiles' in coco_meta.pkl; available keys/attrs: "
+        f"{list(meta.keys()) if isinstance(meta, dict) else dir(meta)}"
+    )
 
-    smiles_list = []
-    mass_list = []
-    for smi, mass in zip(raw_smiles, masses):
-        canon = canonicalize(smi)
-        if canon is not None:
-            smiles_list.append(canon)
-            mass_list.append(float(mass))
+  smiles_list = []
+  mass_list = []
+  for smi, mass in zip(raw_smiles, masses):
+    canon = canonicalize(smi)
+    if canon is not None:
+      smiles_list.append(canon)
+      mass_list.append(float(mass))
 
-    return smiles_list, np.asarray(mass_list, dtype=np.float64)
-
+  return smiles_list, np.asarray(mass_list, dtype=np.float64)
 
 def _prepare_df(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
@@ -191,16 +220,25 @@ def main():
     train_meta = build_meta_feats(train_df)
     val_meta = build_meta_feats(val_df)
 
-    # Candidate pool built from unique training SMILES (+ optional COCONUT candidates)
+    # Candidate pool built from unique training SMILES + COCONUT candidates
     pool_smiles = train_df["canonical_smiles"].tolist()
-    if args.coconut_dir:
-        default_pool_cache = os.path.join(args.working_dir, "candidate_pool_cache.npz")
-        cache_path = args.pool_cache or default_pool_cache
-
-        default_coconut_dir = os.path.join(args.working_dir, "coconut-casmi26-candidates")
-        coconut_dir = args.coconut_dir or (
-        default_coconut_dir if os.path.isdir(default_coconut_dir) else None
+    coconut_dir = resolve_coconut_dir(
+        coconut_dir=args.coconut_dir,
+        working_dir=args.working_dir,
+        download=args.download_coconut,
     )
+    if coconut_dir:
+        coconut_smiles, _ = load_coconut_candidates(coconut_dir)
+        pool_smiles.extend(coconut_smiles)
+        print(
+            f"[COCONUT] Loaded {len(coconut_smiles)} canonical SMILES from {coconut_dir}",
+            flush=True,
+        )
+    else:
+        print(
+            "[COCONUT] No COCONUT directory found or downloaded; using train_df SMILES only.",
+            flush=True,
+        )
 
     dedup_pool_smiles = list(dict.fromkeys(pool_smiles))
     pool = build_candidate_pool(dedup_pool_smiles, fp_fn=smiles_to_morgan_fp)
@@ -273,7 +311,7 @@ def main():
         dirpath=ckpt_dir,
         monitor="val_mrr_at_25",
         mode="max",
-        save_top_k=1,
+        save_top_k=0, # uses last checkpoint, set to 1 for best
         save_last=True,
         filename="{epoch}-{val_mrr_at_25:.4f}",
     )
@@ -286,6 +324,22 @@ def main():
         enable_progress_bar=enable_progress_bar,
         log_every_n_steps=50,
     )
+
+    pool_set = set(pool.canonical_smiles)
+    val_targets = val_df["canonical_smiles"].tolist()
+    in_pool_mask = [s in pool_set for s in val_targets]
+    n_in_pool = sum(in_pool_mask)
+    pct_in_pool = (100.0 * n_in_pool / len(val_targets)) if val_targets else 0.0
+    unique_val_targets = set(val_targets)
+    n_unique_in_pool = len(unique_val_targets & pool_set)
+
+    print(
+        f"[POOL OVERLAP] pool_size={len(pool.canonical_smiles)} | "
+        f"val_rows_in_pool={n_in_pool}/{len(val_targets)} ({pct_in_pool:.2f}%) | "
+        f"unique_val_smiles_in_pool={n_unique_in_pool}/{len(unique_val_targets)}",
+        flush=True,
+    )
+
     trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)
     print("Best checkpoint:", ckpt_cb.best_model_path)
 

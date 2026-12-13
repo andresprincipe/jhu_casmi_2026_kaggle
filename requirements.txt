@@ -2,12 +2,15 @@
 lightning
 tokenizers
 rdkit==2026.3.3
+kaggle
 kagglehub
 tensorboard
 
 # Direct runtime imports used by the notebook and project modules
-numpy
+numpy<2.0
 pandas
-scikit-learn
+pyarrow<16
+scikit-learn<1.6
+scipy<1.14
 tqdm
 ipywidgets

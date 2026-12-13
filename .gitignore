@@ -222,3 +222,4 @@ kaggle.json
 kaggle/
 train.log
 train.pid
+lightning_logs/
