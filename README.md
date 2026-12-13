@@ -12,6 +12,7 @@
 | `casmi_train_2026.ipynb` | Notebook workflow for training the model. |
 | `casmi_train_2026.py` | Command-line training script; saves checkpoints and optionally uploads them to Kaggle. |
 | `denovo.py` | PyTorch Lightning de novo model and training logic. |
+| `kaggle_pull.py` | Downloads or stages Kaggle data sources for retrieval training. |
 | `kaggle_push.py` | Pushes retrieval code, latents, and checkpoints to Kaggle datasets. |
 | `original-casmi-denovo-tutorial.ipynb` | Original CASMI de novo tutorial notebook. |
 | `requirements.txt` | Python dependencies for the project. |
@@ -62,6 +63,40 @@ a remote machine that stays awake.
 
 Pass options after the script name. Hyperparameters and the training-set cap are
 configured in `casmi_train_2026.py`.
+
+## Pulling data with `kaggle_pull.py`
+
+Run `kaggle_pull.py` before retrieval training to prepare its Kaggle inputs in
+`<working-dir>` (default: `kaggle/working`). For each source, it first reuses
+complete files already in the working directory, then checks the corresponding
+`/kaggle/input/<dataset-slug>/` mount, and downloads with KaggleHub if no mount
+is present.
+
+| Kaggle source | Files prepared in `<working-dir>` | Used for |
+| --- | --- | --- |
+| CASMI competition `enveda-CASMI26-molecule-id-mass-spectra` | `train.parquet` | Rebuilding the training/validation split or generating latents |
+| COCONUT `prvsiyan/coconut-casmi26-candidates` | `coconut-casmi26-candidates/coco_meta.pkl`, `coconut-casmi26-candidates/coco_mass.npy` | Candidate pool for retrieval training |
+| `<owner>/casmi26-retrieval-latents` | `msbart_latents/train_split.parquet`, `val_split.parquet`, `train_latents.npy`, `val_latents.npy` | Required training and validation inputs |
+| `<owner>/casmi26-retrieval-checkpoint` | `retrieval_checkpoint_upload/mist_msg.pt` | MIST weights, needed only to regenerate latents |
+
+Set `--owner` to the Kaggle username that owns the two retrieval datasets, or
+use `--latents-handle` and `--checkpoint-handle` to specify their full handles.
+Kaggle credentials are read from `~/.kaggle/kaggle.json` or the supported
+environment variables when a download is needed. Sources already mounted on
+Kaggle do not require a download or credentials.
+
+```bash
+python kaggle_pull.py
+python kaggle_pull.py --working-dir ./kaggle/working --owner YOUR_KAGGLE_USERNAME
+python kaggle_pull.py --skip-mist-checkpoint  # if only using the existing latents
+python kaggle_pull.py --force                 # refresh required files from Kaggle
+```
+
+The latent dataset must contain all four listed split and array files. Missing
+or empty required files cause an error rather than proceeding with incomplete
+training data. After preparing the sources, the script prints a ready-to-run
+`casmi_train_2026.py` command using the downloaded split files, latent arrays,
+and COCONUT candidate data.
 
 ## Pushing retrieval assets to Kaggle
 
