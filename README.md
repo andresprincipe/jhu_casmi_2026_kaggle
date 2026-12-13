@@ -6,6 +6,7 @@
 | --- | --- |
 | `.gitignore` | Excludes credentials, downloaded data, environments, and generated files. |
 | `README.md` | Project setup and training instructions. |
+| `casmi_eval_2026.py` | Compares retrieval checkpoints on a shared validation pool. |
 | `casmi_model_utils.py` | Dataset, data module, and neural-network component definitions. |
 | `casmi_processing.py` | Processes spectra and tokenizes molecular SMILES. |
 | `casmi_submit_2026.ipynb` | Kaggle submission and prediction notebook. |
@@ -107,6 +108,23 @@ training data. After preparing the sources, the script prints a ready-to-run
 `casmi_train_2026.py` command using the downloaded split files, latent arrays,
 and COCONUT candidate data.
 
+## Evaluating retrieval checkpoints
+
+```bash
+python casmi_eval_2026.py --working-dir kaggle/working
+python casmi_eval_2026.py --working-dir kaggle/working \
+  --coconut-dir kaggle/working/coconut-casmi26-candidates \
+  --with-latents-checkpoint kaggle/working/retrieval_checkpoints/msbart_retrieval_with_latents/last.ckpt
+```
+
+The script uses the train/validation splits and validation latents in
+`<working-dir>/msbart_latents/` and evaluates both named retrieval runs on a
+shared pool. Without `--coconut-dir`, distractors come from training SMILES.
+For each run, it picks the most recently modified non-`last` checkpoint, or
+the most recent checkpoint if no other exists. Use `--no-latents-checkpoint`
+or `--with-latents-checkpoint` to select a specific checkpoint instead.
+Missing runs are reported and skipped; at least one checkpoint is required.
+
 ## Pushing retrieval assets to Kaggle
 
 `kaggle_push.py` uploads the retrieval code, latent features, and checkpoints
@@ -123,7 +141,7 @@ python kaggle_push.py --dry-run          # stage the files, upload nothing
 
 | Dataset | Contents |
 | --- | --- |
-| `<username>/casmi26-retrieval-code` | `msbart.py`, `retrieval.py`, `casmi_model_utils.py`, `casmi_train_2026.py` |
+| `<username>/casmi26-retrieval-code` | `msbart.py`, `retrieval.py`, `casmi_model_utils.py`, `casmi_train_2026.py`, `casmi_eval_2026.py` |
 | `<username>/casmi26-retrieval-checkpoint` | `mist_msg.pt`, or the file supplied by `--ckpt-file PATH` |
 | `<username>/casmi26-retrieval-latents` | Contents of `<working-dir>/msbart_latents/`, preserving subdirectories |
 | `<username>/casmi26-retrieval-model` | Contents of the latest run under `<working-dir>/retrieval_checkpoints/`, if one exists |

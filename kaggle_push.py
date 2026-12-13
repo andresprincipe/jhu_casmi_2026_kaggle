@@ -5,7 +5,7 @@ checkpoints are available.
 
 Datasets managed:
 - <user>/casmi26-retrieval-checkpoint: mist_msg.pt (or specified checkpoint file)
-- <user>/casmi26-retrieval-code: msbart.py, retrieval.py, casmi_model_utils.py, casmi_train_2026.py
+- <user>/casmi26-retrieval-code: msbart.py, retrieval.py, casmi_model_utils.py, casmi_train_2026.py, casmi_eval_2026.py
 - <user>/casmi26-retrieval-latents: contents of msbart_latents/
 - <user>/casmi26-retrieval-model: latest trained retrieval run, if present
 
@@ -41,6 +41,7 @@ RETRIEVAL_CODE_MODULES = [
     "retrieval.py",
     "casmi_model_utils.py",
     "casmi_train_2026.py",
+    "casmi_eval_2026.py",
 ]
 RETRIEVAL_REQUIRED_LATENT_FILES = [
     "train_split.parquet",
