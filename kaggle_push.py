@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -195,6 +196,10 @@ def find_retrieval_checkpoint(working_dir, ckpt_file=None):
 
 def stage_retrieval_checkpoint_dataset(ckpt_path, upload_dir):
   """Stage FRIGID/MIST checkpoint (e.g., mist_msg.pt) into upload_dir."""
+  source = os.path.realpath(ckpt_path)
+  staging_dir = os.path.realpath(upload_dir)
+  if os.path.commonpath([source, staging_dir]) == staging_dir:
+    raise ValueError(f"Checkpoint source is inside the staging directory: {ckpt_path}")
   shutil.rmtree(upload_dir, ignore_errors=True)
   os.makedirs(upload_dir)
   dest_name = os.path.basename(ckpt_path)
@@ -226,21 +231,38 @@ def push_retrieval_checkpoint(
     kaggle_username, ckpt_path, working_dir, run_name, dry_run=False
 ):
   upload_dir = os.path.join(working_dir, "retrieval_checkpoint_upload")
+  source = os.path.realpath(ckpt_path)
+  staging_dir = os.path.realpath(upload_dir)
+  if os.path.commonpath([source, staging_dir]) == staging_dir:
+    with tempfile.TemporaryDirectory(prefix="casmi-retrieval-checkpoint-") as temp_dir:
+      _push_staged_retrieval_checkpoint(
+          kaggle_username, ckpt_path, temp_dir, run_name, dry_run, temporary=True
+      )
+  else:
+    _push_staged_retrieval_checkpoint(
+        kaggle_username, ckpt_path, upload_dir, run_name, dry_run
+    )
+
+
+def _push_staged_retrieval_checkpoint(
+    kaggle_username, ckpt_path, upload_dir, run_name, dry_run, temporary=False
+):
   stage_retrieval_checkpoint_dataset(ckpt_path, upload_dir)
   if dry_run:
+    suffix = " (temporary staging removed after dry-run)" if temporary else ""
     print(
         "[dry-run] Staged retrieval checkpoint dataset in"
-        f" {upload_dir}; not uploading."
+        f" {upload_dir}; not uploading.{suffix}"
     )
-    return
-  notes = f"{run_name}: {os.path.basename(ckpt_path)}"
-  upload_to_kaggle(
-      f"{kaggle_username}/{RETRIEVAL_CHECKPOINT_SLUG}", upload_dir, notes
-  )
-  print(
-      "In a Kaggle notebook the files appear under"
-      f" /kaggle/input/{RETRIEVAL_CHECKPOINT_SLUG}/"
-  )
+  else:
+    notes = f"{run_name}: {os.path.basename(ckpt_path)}"
+    upload_to_kaggle(
+        f"{kaggle_username}/{RETRIEVAL_CHECKPOINT_SLUG}", upload_dir, notes
+    )
+    print(
+        "In a Kaggle notebook the files appear under"
+        f" /kaggle/input/{RETRIEVAL_CHECKPOINT_SLUG}/"
+    )
 
 
 def push_retrieval_directory(kaggle_username, directory, slug, run_name, dry_run):

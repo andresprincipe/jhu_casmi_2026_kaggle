@@ -98,6 +98,41 @@ class RetrievalPushTests(unittest.TestCase):
       kaggle_push.find_retrieval_checkpoint(str(self.work))
     self.assertEqual(kaggle_push.find_retrieval_checkpoint(str(self.work), str(other)), str(other))
 
+  def test_checkpoint_already_in_upload_directory_is_preserved(self):
+    self.ckpt.unlink()
+    checkpoint = self.work / "retrieval_checkpoint_upload" / "mist_msg.pt"
+    checkpoint.parent.mkdir()
+    checkpoint.write_bytes(b"downloaded checkpoint")
+    options = argparse.Namespace(
+        working_dir=str(self.work), ckpt_file=None,
+        code_only=False, checkpoint_only=True, latents_only=False,
+        run_name=None, dry_run=False,
+    )
+
+    def check_upload(handle, directory, notes):
+      self.assertEqual(handle, "user/casmi26-retrieval-checkpoint")
+      self.assertEqual({p.name for p in Path(directory).iterdir()}, {checkpoint.name})
+      self.assertEqual((Path(directory) / checkpoint.name).read_bytes(), b"downloaded checkpoint")
+
+    with mock.patch.object(kaggle_push, "REPO_DIR", str(self.root)), \
+         mock.patch.object(kaggle_push, "parse_args", return_value=options), \
+         mock.patch.object(kaggle_push, "setup_kaggle_credentials", return_value="user"), \
+         mock.patch.object(kaggle_push, "upload_to_kaggle", side_effect=check_upload) as upload:
+      kaggle_push.main()
+    self.assertEqual(checkpoint.read_bytes(), b"downloaded checkpoint")
+    upload.assert_called_once()
+
+  def test_checkpoint_nested_in_upload_directory_survives_dry_run(self):
+    checkpoint = self.work / "retrieval_checkpoint_upload" / "nested" / "mist_msg.pt"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_bytes(b"nested checkpoint")
+    with mock.patch.object(kaggle_push, "upload_to_kaggle") as upload:
+      kaggle_push.push_retrieval_checkpoint(
+          "user", str(checkpoint), str(self.work), "run", dry_run=True
+      )
+    upload.assert_not_called()
+    self.assertEqual(checkpoint.read_bytes(), b"nested checkpoint")
+
   def test_latents_only_does_not_require_code_or_checkpoint(self):
     self.ckpt.unlink()
     calls = self.run_push(latents_only=True)

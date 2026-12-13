@@ -125,6 +125,9 @@ by the retrieval workflow. The latent directory is uploaded directly, rather
 than duplicated for staging; Kagglehub excludes its standard ignored
 directories. The code and MIST checkpoint are staged in
 `retrieval_code_upload/` and `retrieval_checkpoint_upload/`.
+When the checkpoint is already inside `retrieval_checkpoint_upload/`, the
+uploader stages a separate temporary copy instead and leaves the source intact;
+temporary staging is removed after upload or dry-run.
 The default MIST checkpoint must be named `mist_msg.pt`; use `--ckpt-file` to
 choose another. A full push warns if no trained retrieval run exists. The
 latest run is selected by checkpoint modification time. The three `--*-only`
