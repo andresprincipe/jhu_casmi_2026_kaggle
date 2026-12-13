@@ -5,6 +5,7 @@ checkpoints are available.
 
 Datasets managed:
 - <user>/casmi26-retrieval-checkpoint: mist_msg.pt (or specified checkpoint file)
+- <user>/casmi26-retrieval-extractor: complete latent extractor state
 - <user>/casmi26-retrieval-code: msbart.py, retrieval.py, casmi_model_utils.py, casmi_train_2026.py, casmi_eval_2026.py
 - <user>/casmi26-retrieval-latents: contents of msbart_latents/
 - <user>/casmi26-retrieval-model: latest trained retrieval run, if present
@@ -13,6 +14,7 @@ Usage:
     python kaggle_push.py                           # push retrieval assets
     python kaggle_push.py --code-only               # push only retrieval code modules
     python kaggle_push.py --checkpoint-only         # push only the MIST checkpoint
+    python kaggle_push.py --extractor-only          # push only the latent extractor state
     python kaggle_push.py --latents-only            # push only generated latent files
     python kaggle_push.py --ckpt-file path/to/mist_msg.pt
     python kaggle_push.py --dry-run                 # stage files locally, upload nothing
@@ -32,6 +34,7 @@ import tempfile
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 
 RETRIEVAL_CHECKPOINT_SLUG = "casmi26-retrieval-checkpoint"
+RETRIEVAL_EXTRACTOR_SLUG = "casmi26-retrieval-extractor"
 RETRIEVAL_CODE_SLUG = "casmi26-retrieval-code"
 RETRIEVAL_LATENTS_SLUG = "casmi26-retrieval-latents"
 RETRIEVAL_MODEL_SLUG = "casmi26-retrieval-model"
@@ -266,6 +269,57 @@ def _push_staged_retrieval_checkpoint(
     )
 
 
+def stage_retrieval_extractor_dataset(extractor_path, upload_dir):
+  if (
+      not os.path.isfile(extractor_path)
+      or os.path.getsize(extractor_path) == 0
+  ):
+    raise FileNotFoundError(
+        f"Complete latent extractor state is missing or empty: {extractor_path}. "
+        "Generate both split latents and the state in one msbart.py invocation "
+        "before pushing."
+    )
+  source = os.path.realpath(extractor_path)
+  staging_dir = os.path.realpath(upload_dir)
+  if os.path.commonpath([source, staging_dir]) == staging_dir:
+    raise ValueError(
+        f"Extractor state source is inside the staging directory: {extractor_path}"
+    )
+  shutil.rmtree(upload_dir, ignore_errors=True)
+  os.makedirs(upload_dir)
+  shutil.copy2(
+      extractor_path,
+      os.path.join(upload_dir, os.path.basename(extractor_path)),
+  )
+  for name in sorted(os.listdir(upload_dir)):
+    print(
+        f"{name}:"
+        f" {os.path.getsize(os.path.join(upload_dir, name)) / 1e6:.6f} MB"
+    )
+
+
+def push_retrieval_extractor(
+    kaggle_username, extractor_path, working_dir, run_name, dry_run=False
+):
+  upload_dir = os.path.join(working_dir, "retrieval_extractor_upload")
+  stage_retrieval_extractor_dataset(extractor_path, upload_dir)
+  if dry_run:
+    print(
+        "[dry-run] Staged latent extractor dataset in"
+        f" {upload_dir}; not uploading."
+    )
+  else:
+    upload_to_kaggle(
+        f"{kaggle_username}/{RETRIEVAL_EXTRACTOR_SLUG}",
+        upload_dir,
+        f"{run_name}: complete latent extractor state",
+    )
+    print(
+        "In a Kaggle notebook the files appear under"
+        f" /kaggle/input/{RETRIEVAL_EXTRACTOR_SLUG}/"
+    )
+
+
 def push_retrieval_directory(kaggle_username, directory, slug, run_name, dry_run):
   if dry_run:
     print(f"[dry-run] Would upload {directory} to {slug}; not uploading.")
@@ -329,6 +383,11 @@ def parse_args():
       action="store_true",
       help="Push only the retrieval latent directory.",
   )
+  only.add_argument(
+      "--extractor-only",
+      action="store_true",
+      help="Push only the complete latent extractor state.",
+  )
   parser.add_argument(
       "--dry-run",
       action="store_true",
@@ -341,15 +400,33 @@ def main():
   args = parse_args()
   working_dir = os.path.abspath(args.working_dir)
 
-  include_checkpoint = not (args.code_only or args.latents_only)
-  include_code = not (args.checkpoint_only or args.latents_only)
-  include_latents = not (args.code_only or args.checkpoint_only)
+  include_checkpoint = not (
+      args.code_only or args.latents_only or args.extractor_only
+  )
+  include_code = not (
+      args.checkpoint_only or args.latents_only or args.extractor_only
+  )
+  include_latents = not (
+      args.code_only or args.checkpoint_only or args.extractor_only
+  )
+  include_extractor = not (
+      args.code_only or args.checkpoint_only or args.latents_only
+  )
   ckpt_path = (
       find_retrieval_checkpoint(working_dir, args.ckpt_file)
       if include_checkpoint
       else None
   )
   latents_dir = os.path.join(working_dir, "msbart_latents")
+  extractor_path = os.path.join(latents_dir, "latent_extractor.pt")
+  if include_extractor and (
+      not os.path.isfile(extractor_path) or os.path.getsize(extractor_path) == 0
+  ):
+    raise FileNotFoundError(
+        f"Complete latent extractor state is missing or empty: {extractor_path}. "
+        "Generate both split latents and the state in one msbart.py invocation "
+        "before pushing."
+    )
   if include_latents:
     if not os.path.isdir(latents_dir):
       raise FileNotFoundError(f"Latent directory not found: {latents_dir}")
@@ -396,6 +473,10 @@ def main():
   if include_checkpoint:
     push_retrieval_checkpoint(
         kaggle_username, ckpt_path, working_dir, run_name, args.dry_run
+    )
+  if include_extractor:
+    push_retrieval_extractor(
+        kaggle_username, extractor_path, working_dir, run_name, args.dry_run
     )
   if include_code:
     push_code(

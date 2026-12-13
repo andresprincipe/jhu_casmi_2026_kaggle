@@ -56,7 +56,7 @@ is present.
 | --- | --- | --- |
 | CASMI competition `enveda-CASMI26-molecule-id-mass-spectra` | `train.parquet` | Rebuilding the training/validation split or generating latents |
 | COCONUT `prvsiyan/coconut-casmi26-candidates` | `coconut-casmi26-candidates/coco_meta.pkl`, `coconut-casmi26-candidates/coco_mass.npy` | Candidate pool for retrieval training |
-| `<owner>/casmi26-retrieval-latents` | `msbart_latents/train_split.parquet`, `val_split.parquet`, `train_latents.npy`, `val_latents.npy` | Precomputed inputs; optional if generating latents locally |
+| `<owner>/casmi26-retrieval-latents` | `msbart_latents/train_split.parquet`, `val_split.parquet`, `train_latents.npy`, `val_latents.npy`, `latent_extractor.pt` | Precomputed inputs and their matching extractor; optional if generating latents locally |
 | `<owner>/casmi26-retrieval-checkpoint` | `retrieval_checkpoint_upload/mist_msg.pt` | MIST weights, needed only to regenerate latents |
 
 Set `--owner` to the Kaggle username that owns the two retrieval datasets, or
@@ -110,7 +110,12 @@ python msbart.py --split-and-extract \
 
 The command writes `train_split.parquet`, `val_split.parquet`,
 `train_latents.npy`, and `val_latents.npy` under `kaggle/working/msbart_latents/`,
-replacing files with those names if they already exist.
+and saves the complete `latent_extractor.pt` state used to create both arrays.
+Existing files with those names are replaced.
+If you already have split parquets, pass both `--train-parquet PATH` and
+`--val-parquet PATH` with `--output-dir` to extract both arrays and save one
+shared extractor state. Do not run separate single-parquet commands for train
+and validation: each process initializes its own output projection.
 
 ### 2. Train the retrieval model
 
@@ -127,10 +132,11 @@ python casmi_train_2026.py \
   --coconut-dir kaggle/working/coconut-casmi26-candidates
 ```
 
-If you use the published latents, you can skip the `msbart.py` commands; the
-MS-BART checkout and MIST checkpoint are only needed to regenerate latents.
-Alternatively, the latent-generation cells in `casmi_retrieval_train.ipynb`
-perform this step.
+If you use the published latents, you can skip the `msbart.py` commands only
+when their matching `latent_extractor.pt` is available. The MS-BART checkout
+and MIST checkpoint are only needed to regenerate latents. The
+`casmi_retrieval_train.ipynb` workflow also generates the train/validation
+latents in one `msbart.py` process and saves the matching extractor state.
 
 ## Persistent training with `nohup`
 
@@ -191,13 +197,15 @@ Missing runs are reported and skipped; at least one checkpoint is required.
 
 ## Pushing retrieval assets to Kaggle
 
-`kaggle_push.py` uploads the retrieval code, latent features, and checkpoints
-to Kaggle datasets. It only needs `kagglehub` and Kaggle credentials.
+`kaggle_push.py` uploads the retrieval code, latent features, complete latent
+extractor, and checkpoints to Kaggle datasets. It only needs `kagglehub` and
+Kaggle credentials.
 
 ```bash
 python kaggle_push.py                    # push retrieval assets
 python kaggle_push.py --code-only        # only retrieval code modules
 python kaggle_push.py --checkpoint-only  # only the MIST checkpoint
+python kaggle_push.py --extractor-only   # only the complete latent extractor
 python kaggle_push.py --latents-only     # only generated latent files
 python kaggle_push.py --run-name NAME    # a specific retrieval run
 python kaggle_push.py --dry-run          # stage the files, upload nothing
@@ -207,15 +215,20 @@ python kaggle_push.py --dry-run          # stage the files, upload nothing
 | --- | --- |
 | `<username>/casmi26-retrieval-code` | `msbart.py`, `retrieval.py`, `casmi_model_utils.py`, `casmi_train_2026.py`, `casmi_eval_2026.py` |
 | `<username>/casmi26-retrieval-checkpoint` | `mist_msg.pt`, or the file supplied by `--ckpt-file PATH` |
-| `<username>/casmi26-retrieval-latents` | Contents of `<working-dir>/msbart_latents/`, preserving subdirectories |
+| `<username>/casmi26-retrieval-extractor` | `latent_extractor.pt`, the complete state used for train, validation, and test latent extraction |
+| `<username>/casmi26-retrieval-latents` | Contents of `<working-dir>/msbart_latents/`, including `latent_extractor.pt`, preserving subdirectories |
 | `<username>/casmi26-retrieval-model` | Contents of the latest run under `<working-dir>/retrieval_checkpoints/`, if one exists |
 
-Before uploading latents, the script requires non-empty `train_split.parquet`,
-`val_split.parquet`, `train_latents.npy`, and `val_latents.npy` files generated
-by the retrieval workflow. The latent directory is uploaded directly, rather
-than duplicated for staging; Kagglehub excludes its standard ignored
-directories. The code and MIST checkpoint are staged in
-`retrieval_code_upload/` and `retrieval_checkpoint_upload/`.
+Before a full push, the script requires non-empty `train_split.parquet`,
+`val_split.parquet`, `train_latents.npy`, `val_latents.npy`, and
+`latent_extractor.pt` generated in the same `msbart.py` invocation as both
+split latent arrays (using `--split-and-extract` or paired split-parquet mode).
+The extractor must be saved from the same model instance that generated both
+latent arrays. The latent directory is uploaded directly, rather than duplicated
+for staging; Kagglehub excludes its standard ignored directories. The code,
+MIST checkpoint, and separate extractor dataset are staged in
+`retrieval_code_upload/`, `retrieval_checkpoint_upload/`, and
+`retrieval_extractor_upload/`.
 When the checkpoint is already inside `retrieval_checkpoint_upload/`, the
 uploader stages a separate temporary copy instead and leaves the source intact;
 temporary staging is removed after upload or dry-run.

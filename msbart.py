@@ -599,8 +599,16 @@ def split_training_parquet(
 
 def main():
   parser = argparse.ArgumentParser()
-  parser.add_argument("--input-parquet", required=True)
+  parser.add_argument("--input-parquet")
   parser.add_argument("--output-npy")
+  parser.add_argument(
+      "--train-parquet",
+      help="Existing training split parquet for paired latent extraction.",
+  )
+  parser.add_argument(
+      "--val-parquet",
+      help="Existing validation split parquet for paired latent extraction.",
+  )
   parser.add_argument(
       "--split-and-extract",
       action="store_true",
@@ -608,7 +616,7 @@ def main():
   )
   parser.add_argument(
       "--output-dir",
-      help="Directory for generated split parquets and latent arrays when using --split-and-extract.",
+      help="Directory for split parquets, latent arrays, and extractor state in paired modes.",
   )
   parser.add_argument(
       "--validation-size",
@@ -637,6 +645,12 @@ def main():
   args = parser.parse_args()
 
   if args.split_and_extract:
+    if not args.input_parquet:
+      parser.error("--input-parquet is required with --split-and-extract")
+    if args.train_parquet or args.val_parquet:
+      parser.error(
+          "--split-and-extract cannot be combined with --train-parquet or --val-parquet"
+      )
     if not args.output_dir:
       parser.error("--output-dir is required with --split-and-extract")
     if args.output_npy:
@@ -652,12 +666,36 @@ def main():
         (train_path, Path(args.output_dir) / "train_latents.npy"),
         (val_path, Path(args.output_dir) / "val_latents.npy"),
     ]
+    save_extractor_state = True
+  elif args.train_parquet or args.val_parquet:
+    if not args.train_parquet or not args.val_parquet:
+      parser.error("--train-parquet and --val-parquet must be supplied together")
+    if args.input_parquet or args.output_npy:
+      parser.error(
+          "Paired extraction cannot be combined with --input-parquet or --output-npy"
+      )
+    if not args.output_dir:
+      parser.error("--output-dir is required for paired extraction")
+    if not args.ckpt_path or not Path(args.ckpt_path).is_file():
+      parser.error("Paired extraction requires an existing MIST checkpoint via --ckpt-path")
+    feature_files = [
+        (Path(args.train_parquet), Path(args.output_dir) / "train_latents.npy"),
+        (Path(args.val_parquet), Path(args.output_dir) / "val_latents.npy"),
+    ]
+    save_extractor_state = True
   else:
+    if not args.input_parquet:
+      parser.error("--input-parquet is required for single-parquet extraction")
     if not args.output_npy:
-      parser.error("--output-npy is required unless --split-and-extract is used")
+      parser.error(
+          "--output-npy is required for single-parquet extraction"
+      )
     if args.output_dir:
-      parser.error("--output-dir can only be used with --split-and-extract")
+      parser.error(
+          "--output-dir can only be used with paired or split extraction"
+      )
     feature_files = [(Path(args.input_parquet), Path(args.output_npy))]
+    save_extractor_state = False
 
   tokenizer = load_local_tokenizer(args.msbart_dir)
   if tokenizer is not None:
@@ -691,6 +729,15 @@ def main():
     output_path.parent.mkdir(parents=True, exist_ok=True)
     np.save(output_path, embs)
     print(f"Saved {embs.shape} features to {output_path}", flush=True)
+
+  if save_extractor_state:
+    extractor_state_path = Path(args.output_dir) / "latent_extractor.pt"
+    extractor_state = {
+        name: tensor.detach().cpu()
+        for name, tensor in model.state_dict().items()
+    }
+    torch.save(extractor_state, extractor_state_path)
+    print(f"Saved complete extractor state to {extractor_state_path}", flush=True)
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ class RetrievalPushTests(unittest.TestCase):
     (self.latents / "nested").mkdir(parents=True)
     for name in kaggle_push.RETRIEVAL_REQUIRED_LATENT_FILES:
       (self.latents / name).write_bytes(name.encode())
+    (self.latents / "latent_extractor.pt").write_bytes(b"extractor")
     (self.latents / "nested" / "test_latents.npy").write_bytes(b"test")
     patcher = mock.patch.object(kaggle_push, "REPO_DIR", str(self.repo))
     patcher.start()
@@ -36,6 +37,7 @@ class RetrievalPushTests(unittest.TestCase):
     options = dict(
         working_dir=str(self.work), ckpt_file=None,
         code_only=False, checkpoint_only=False, latents_only=False,
+        extractor_only=False,
         run_name=None, dry_run=False,
     )
     options.update(overrides)
@@ -56,10 +58,16 @@ class RetrievalPushTests(unittest.TestCase):
     datasets = {call.args[0]: Path(call.args[1]) for call in calls}
     self.assertEqual(set(datasets), {
         "user/casmi26-retrieval-checkpoint",
+        "user/casmi26-retrieval-extractor",
         "user/casmi26-retrieval-code",
         "user/casmi26-retrieval-latents",
         "user/casmi26-retrieval-model",
     })
+    extractor_dataset = datasets["user/casmi26-retrieval-extractor"]
+    self.assertEqual(
+        (extractor_dataset / "latent_extractor.pt").read_bytes(),
+        b"extractor",
+    )
     self.assertEqual(datasets["user/casmi26-retrieval-latents"], self.latents)
     self.assertEqual(datasets["user/casmi26-retrieval-model"], model_root / "newer")
     code = datasets["user/casmi26-retrieval-code"]
@@ -80,6 +88,7 @@ class RetrievalPushTests(unittest.TestCase):
     options = argparse.Namespace(
         working_dir=str(self.work), ckpt_file=None,
         code_only=False, checkpoint_only=False, latents_only=False,
+        extractor_only=False,
         run_name=None, dry_run=False,
     )
     with mock.patch.object(kaggle_push, "parse_args", return_value=options), \
@@ -106,6 +115,7 @@ class RetrievalPushTests(unittest.TestCase):
     options = argparse.Namespace(
         working_dir=str(self.work), ckpt_file=None,
         code_only=False, checkpoint_only=True, latents_only=False,
+        extractor_only=False,
         run_name=None, dry_run=False,
     )
 
@@ -154,6 +164,7 @@ class RetrievalPushTests(unittest.TestCase):
     options = argparse.Namespace(
         working_dir=str(self.work), ckpt_file=None,
         code_only=False, checkpoint_only=False, latents_only=False,
+        extractor_only=False,
         run_name=None, dry_run=True,
     )
     with mock.patch.object(kaggle_push, "parse_args", return_value=options), \
@@ -167,11 +178,46 @@ class RetrievalPushTests(unittest.TestCase):
         (self.work / "retrieval_checkpoint_upload" / "mist_msg.pt").read_bytes(),
         b"mist",
     )
+    self.assertEqual(
+        (self.work / "retrieval_extractor_upload" / "latent_extractor.pt").read_bytes(),
+        b"extractor",
+    )
+
+  def test_extractor_only_uploads_the_full_extractor_dataset(self):
+    self.ckpt.unlink()
+    calls = self.run_push(extractor_only=True)
+    self.assertEqual(
+        [call.args[0] for call in calls],
+        ["user/casmi26-retrieval-extractor"],
+    )
+    self.assertEqual(
+        (Path(calls[0].args[1]) / "latent_extractor.pt").read_bytes(),
+        b"extractor",
+    )
+
+  def test_full_push_requires_extractor_state(self):
+    (self.latents / "latent_extractor.pt").unlink()
+    options = argparse.Namespace(
+        working_dir=str(self.work), ckpt_file=None,
+        code_only=False, checkpoint_only=False, latents_only=False,
+        extractor_only=False, run_name=None, dry_run=False,
+    )
+    with mock.patch.object(kaggle_push, "parse_args", return_value=options), \
+         mock.patch.object(kaggle_push, "setup_kaggle_credentials") as credentials, \
+         mock.patch.object(kaggle_push, "upload_to_kaggle") as upload:
+      with self.assertRaisesRegex(FileNotFoundError, "latent_extractor.pt"):
+        kaggle_push.main()
+      credentials.assert_not_called()
+      upload.assert_not_called()
 
   def test_retrieval_flag_is_no_longer_supported(self):
     with mock.patch.object(sys, "argv", ["kaggle_push.py", "--retrieval"]):
       with self.assertRaises(SystemExit):
         kaggle_push.parse_args()
+
+  def test_extractor_only_flag_is_supported(self):
+    with mock.patch.object(sys, "argv", ["kaggle_push.py", "--extractor-only"]):
+      self.assertTrue(kaggle_push.parse_args().extractor_only)
 
 
 if __name__ == "__main__":

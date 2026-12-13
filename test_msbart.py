@@ -132,7 +132,9 @@ class MSBartSplitTests(unittest.TestCase):
     with mock.patch.object(sys, "argv", argv), \
          mock.patch.object(msbart, "load_local_tokenizer", return_value=None), \
          mock.patch.object(
-             msbart, "load_frigid_mist_extractor", return_value=(object(), True)
+             msbart,
+             "load_frigid_mist_extractor",
+             return_value=(msbart.torch.nn.Linear(1, 1), True),
          ), \
          mock.patch.object(
              msbart,
@@ -152,6 +154,66 @@ class MSBartSplitTests(unittest.TestCase):
         np.load(self.output_dir / "val_latents.npy").shape,
         (2, 4),
     )
+    extractor_state = msbart.torch.load(
+        self.output_dir / "latent_extractor.pt",
+        map_location="cpu",
+        weights_only=True,
+    )
+    self.assertEqual(set(extractor_state), {"weight", "bias"})
+
+  def test_paired_cli_extracts_both_splits_with_one_saved_state(self):
+    train_path = self.root / "train_split.parquet"
+    val_path = self.root / "val_split.parquet"
+    pd.DataFrame({"value": [1, 2]}).to_parquet(train_path, index=False)
+    pd.DataFrame({"value": [3]}).to_parquet(val_path, index=False)
+    checkpoint = self.root / "mist_msg.pt"
+    checkpoint.touch()
+    extractor = msbart.torch.nn.Linear(1, 1)
+    argv = [
+        "msbart.py",
+        "--train-parquet",
+        str(train_path),
+        "--val-parquet",
+        str(val_path),
+        "--output-dir",
+        str(self.output_dir),
+        "--ckpt-path",
+        str(checkpoint),
+    ]
+    with mock.patch.object(sys, "argv", argv), \
+         mock.patch.object(msbart, "load_local_tokenizer", return_value=None), \
+         mock.patch.object(
+             msbart,
+             "load_frigid_mist_extractor",
+             return_value=(extractor, True),
+         ), \
+         mock.patch.object(
+             msbart,
+             "extract_features",
+             side_effect=lambda df, *args, **kwargs: np.zeros(
+                 (len(df), 4), dtype=np.float32
+             ),
+         ) as extract:
+      msbart.main()
+
+    self.assertEqual(extract.call_count, 2)
+    self.assertIs(extract.call_args_list[0].args[1], extractor)
+    self.assertIs(extract.call_args_list[1].args[1], extractor)
+    self.assertEqual(
+        np.load(self.output_dir / "train_latents.npy").shape,
+        (2, 4),
+    )
+    self.assertEqual(
+        np.load(self.output_dir / "val_latents.npy").shape,
+        (1, 4),
+    )
+    extractor_state = msbart.torch.load(
+        self.output_dir / "latent_extractor.pt",
+        map_location="cpu",
+        weights_only=True,
+    )
+    for name, tensor in extractor.state_dict().items():
+      self.assertTrue(msbart.torch.equal(extractor_state[name], tensor.cpu()))
 
 
 if __name__ == "__main__":
