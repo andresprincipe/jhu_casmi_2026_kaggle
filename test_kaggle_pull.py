@@ -111,6 +111,26 @@ class KagglePullTests(unittest.TestCase):
         (self.working / "retrieval_checkpoint_upload" / "mist_msg.pt").exists()
     )
 
+  def test_skips_published_latents_and_prints_local_generation_command(self):
+    with mock.patch("builtins.print") as output:
+      self.run_pull("--skip-latents")
+
+    self.assertTrue((self.working / "train.parquet").is_file())
+    self.assertTrue(
+        (self.working / "retrieval_checkpoint_upload" / "mist_msg.pt").is_file()
+    )
+    self.assertFalse(
+        (self.working / "msbart_latents" / "train_latents.npy").exists()
+    )
+    self.assertTrue(
+        any("--split-and-extract" in str(call) for call in output.call_args_list)
+    )
+
+  def test_skipping_latents_requires_the_mist_checkpoint(self):
+    with self.assertRaises(SystemExit) as exit_error:
+      kaggle_pull.parse_args(["--skip-latents", "--skip-mist-checkpoint"])
+    self.assertEqual(exit_error.exception.code, 2)
+
   def test_missing_required_source_file_fails_explicitly(self):
     (self.inputs / kaggle_pull.RETRIEVAL_LATENTS_SLUG / "val_latents.npy").unlink()
     with self.assertRaisesRegex(FileNotFoundError, "val_latents.npy"):

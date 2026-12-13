@@ -135,11 +135,19 @@ def parse_args(argv=None):
       help="Skip the checkpoint used only when regenerating MS-BART latents.",
   )
   parser.add_argument(
+      "--skip-latents",
+      action="store_true",
+      help="Skip the published latent dataset when generating latents locally.",
+  )
+  parser.add_argument(
       "--force",
       action="store_true",
       help="Replace already-present required input files with downloaded copies.",
   )
-  return parser.parse_args(argv)
+  args = parser.parse_args(argv)
+  if args.skip_latents and args.skip_mist_checkpoint:
+    parser.error("--skip-latents requires the MIST checkpoint.")
+  return args
 
 
 def main(argv=None):
@@ -163,14 +171,17 @@ def main(argv=None):
           working_dir / COCONUT_SLUG,
           COCONUT_FILES,
       ),
-      (
-          RETRIEVAL_LATENTS_SLUG,
-          "dataset",
-          args.latents_handle,
-          working_dir / "msbart_latents",
-          tuple(RETRIEVAL_REQUIRED_LATENT_FILES),
-      ),
   ]
+  if not args.skip_latents:
+    sources_to_pull.append(
+        (
+            RETRIEVAL_LATENTS_SLUG,
+            "dataset",
+            args.latents_handle,
+            working_dir / "msbart_latents",
+            tuple(RETRIEVAL_REQUIRED_LATENT_FILES),
+        )
+    )
   if not args.skip_mist_checkpoint:
     sources_to_pull.append(
         (
@@ -191,6 +202,26 @@ def main(argv=None):
       continue
     source_dir = sources.resolve(slug, kind, handle)
     pull_files(source_dir, destination, filenames, force=args.force)
+
+  if args.skip_latents:
+    split_command = [
+        sys.executable,
+        str(REPO_DIR / "msbart.py"),
+        "--split-and-extract",
+        "--input-parquet",
+        str(working_dir / "train.parquet"),
+        "--output-dir",
+        str(working_dir / "msbart_latents"),
+        "--ckpt-path",
+        str(working_dir / "retrieval_checkpoint_upload" / "mist_msg.pt"),
+        "--msbart-dir",
+        str(REPO_DIR.parent / "MS-BART"),
+        "--device",
+        "auto",
+    ]
+    print("Competition data and MIST checkpoint are ready.")
+    print(f"Generate local splits and latents with:\n{shlex.join(split_command)}")
+    return
 
   train_command = [
       sys.executable,

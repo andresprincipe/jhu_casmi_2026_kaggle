@@ -534,10 +534,88 @@ def _resolve_device(device_arg: str) -> torch.device:
   return torch.device("cpu")
 
 
+def split_training_parquet(
+    input_path: str | Path,
+    output_dir: str | Path,
+    validation_size: int = 500,
+) -> tuple[Path, Path]:
+  from rdkit import Chem
+  from sklearn.model_selection import train_test_split
+
+  input_path = Path(input_path)
+  output_dir = Path(output_dir)
+  df = pd.read_parquet(input_path)
+  required_columns = {"ingest_lib", "normalized_smiles", "inchikey14"}
+  missing_columns = required_columns.difference(df.columns)
+  if missing_columns:
+    raise ValueError(
+        f"Training parquet is missing columns required for splitting: "
+        f"{', '.join(sorted(missing_columns))}"
+    )
+  df = df[df["ingest_lib"] != "enveda-180"].reset_index(drop=True)
+
+  def canonicalize(smiles: object) -> str | None:
+    if not isinstance(smiles, str) or not smiles.strip():
+      return None
+    molecule = Chem.MolFromSmiles(smiles.strip())
+    return (
+        Chem.MolToSmiles(molecule, canonical=True)
+        if molecule is not None
+        else None
+    )
+
+  df["canonical_smiles"] = df["normalized_smiles"].map(canonicalize)
+  df = df.dropna(subset=["canonical_smiles"]).reset_index(drop=True)
+  structures = df["inchikey14"].unique().tolist()
+  if validation_size < 1 or len(structures) <= validation_size:
+    raise ValueError(
+        f"Cannot split {len(structures)} unique structures with "
+        f"validation_size={validation_size}; more structures than the "
+        "validation size are required."
+    )
+
+  train_structures, val_structures = train_test_split(
+      structures, test_size=validation_size, random_state=0
+  )
+  train_df = df[df["inchikey14"].isin(train_structures)].reset_index(drop=True)
+  val_df = (
+      df[df["inchikey14"].isin(val_structures)]
+      .drop_duplicates(subset=["inchikey14"], keep="first")
+      .reset_index(drop=True)
+  )
+
+  output_dir.mkdir(parents=True, exist_ok=True)
+  train_path = output_dir / "train_split.parquet"
+  val_path = output_dir / "val_split.parquet"
+  train_df.to_parquet(train_path, index=False)
+  val_df.to_parquet(val_path, index=False)
+  print(
+      f"Created splits: train={len(train_df)} rows, val={len(val_df)} rows "
+      f"({validation_size} validation structures) in {output_dir}",
+      flush=True,
+  )
+  return train_path, val_path
+
+
 def main():
   parser = argparse.ArgumentParser()
   parser.add_argument("--input-parquet", required=True)
-  parser.add_argument("--output-npy", required=True)
+  parser.add_argument("--output-npy")
+  parser.add_argument(
+      "--split-and-extract",
+      action="store_true",
+      help="Split the raw training parquet, then extract train and validation latents.",
+  )
+  parser.add_argument(
+      "--output-dir",
+      help="Directory for generated split parquets and latent arrays when using --split-and-extract.",
+  )
+  parser.add_argument(
+      "--validation-size",
+      type=int,
+      default=500,
+      help="Number of unique structures for validation in split mode (default: 500).",
+  )
   parser.add_argument(
       "--msbart-dir", default="/Users/andres_principe/pyCodes/DNNs/MS-BART"
   )
@@ -558,12 +636,34 @@ def main():
   )
   args = parser.parse_args()
 
+  if args.split_and_extract:
+    if not args.output_dir:
+      parser.error("--output-dir is required with --split-and-extract")
+    if args.output_npy:
+      parser.error("--output-npy cannot be used with --split-and-extract")
+    if not args.ckpt_path or not Path(args.ckpt_path).is_file():
+      parser.error(
+          "--split-and-extract requires an existing MIST checkpoint via --ckpt-path"
+      )
+    train_path, val_path = split_training_parquet(
+        args.input_parquet, args.output_dir, validation_size=args.validation_size
+    )
+    feature_files = [
+        (train_path, Path(args.output_dir) / "train_latents.npy"),
+        (val_path, Path(args.output_dir) / "val_latents.npy"),
+    ]
+  else:
+    if not args.output_npy:
+      parser.error("--output-npy is required unless --split-and-extract is used")
+    if args.output_dir:
+      parser.error("--output-dir can only be used with --split-and-extract")
+    feature_files = [(Path(args.input_parquet), Path(args.output_npy))]
+
   tokenizer = load_local_tokenizer(args.msbart_dir)
   if tokenizer is not None:
     print(f"Loaded MS-BART tokenizer (vocab_size={len(tokenizer)})", flush=True)
 
   device = _resolve_device(args.device)
-  df = pd.read_parquet(args.input_parquet)
   model, used_ckpt_model = load_frigid_mist_extractor(
       ckpt_path=args.ckpt_path or None,
       msbart_dir=args.msbart_dir or None,
@@ -578,18 +678,19 @@ def main():
       flush=True,
   )
 
-  embs = extract_features(
-      df,
-      model,
-      device,
-      batch_size=args.batch_size,
-      n_bins=args.n_bins,
-      debug=args.debug,
-  )
-  out_file = Path(args.output_npy)
-  out_file.parent.mkdir(parents=True, exist_ok=True)
-  np.save(out_file, embs)
-  print(f"Saved {embs.shape} features to {out_file}", flush=True)
+  for input_path, output_path in feature_files:
+    df = pd.read_parquet(input_path)
+    embs = extract_features(
+        df,
+        model,
+        device,
+        batch_size=args.batch_size,
+        n_bins=args.n_bins,
+        debug=args.debug,
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    np.save(output_path, embs)
+    print(f"Saved {embs.shape} features to {output_path}", flush=True)
 
 
 if __name__ == "__main__":

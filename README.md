@@ -21,18 +21,116 @@
 
 ## Setup
 
-From the repository root:
+From the repository root, pip install requirements:
 
 ```bash
-cd DNNs/jhu_casmi_2026_kaggle
-python3 -m venv .venv
-source .venv/bin/activate
 python -m pip install -r requirements.txt
+```
+
+The retrieval notebook expects the MS-BART checkout beside this repository.
+From the project root, clone it there:
+
+```bash
+git clone https://github.com/OpenDFM/MS-BART.git ../MS-BART
 ```
 
 Accept the CASMI competition rules on Kaggle. Before training, configure
 credentials in `~/.kaggle/kaggle.json` or set `KAGGLE_USERNAME` and `KAGGLE_KEY`.
 Keep credentials private.
+
+For the CLI workflow below, you can instead place your Kaggle API credentials
+in `kaggle.json` at the repository root (beside `kaggle_pull.py`) before
+running `kaggle_pull.py`. The script copies it to `~/.kaggle/kaggle.json` and
+restricts its file permissions. Do not commit or share this credentials file;
+it is ignored by `.gitignore`.
+
+### Pulling data with `kaggle_pull.py`
+
+Run `kaggle_pull.py` before retrieval training to prepare its Kaggle inputs in
+`<working-dir>` (default: `kaggle/working`). For each source, it first reuses
+complete files already in the working directory, then checks the corresponding
+`/kaggle/input/<dataset-slug>/` mount, and downloads with KaggleHub if no mount
+is present.
+
+| Kaggle source | Files prepared in `<working-dir>` | Used for |
+| --- | --- | --- |
+| CASMI competition `enveda-CASMI26-molecule-id-mass-spectra` | `train.parquet` | Rebuilding the training/validation split or generating latents |
+| COCONUT `prvsiyan/coconut-casmi26-candidates` | `coconut-casmi26-candidates/coco_meta.pkl`, `coconut-casmi26-candidates/coco_mass.npy` | Candidate pool for retrieval training |
+| `<owner>/casmi26-retrieval-latents` | `msbart_latents/train_split.parquet`, `val_split.parquet`, `train_latents.npy`, `val_latents.npy` | Precomputed inputs; optional if generating latents locally |
+| `<owner>/casmi26-retrieval-checkpoint` | `retrieval_checkpoint_upload/mist_msg.pt` | MIST weights, needed only to regenerate latents |
+
+Set `--owner` to the Kaggle username that owns the two retrieval datasets, or
+use `--latents-handle` and `--checkpoint-handle` to specify their full handles.
+Kaggle credentials are read from `~/.kaggle/kaggle.json` or the supported
+environment variables when a download is needed. Sources already mounted on
+Kaggle do not require a download or credentials.
+
+```bash
+python kaggle_pull.py
+python kaggle_pull.py --working-dir ./kaggle/working --owner YOUR_KAGGLE_USERNAME
+python kaggle_pull.py --skip-mist-checkpoint  # if only using the existing latents
+python kaggle_pull.py --skip-latents         # generate latents locally instead
+python kaggle_pull.py --force                 # refresh required files from Kaggle
+```
+
+Use `--skip-latents` when regenerating latents from the raw competition parquet;
+it still downloads the MIST checkpoint and prints the `msbart.py` command to run.
+Do not combine it with `--skip-mist-checkpoint`.
+
+When using published latents, their dataset must contain all four split and
+array files. Missing or empty required files cause an error rather than
+proceeding with incomplete training data. After preparing the sources, the
+script prints a ready-to-run `casmi_train_2026.py` command. With
+`--skip-latents`, it prints the `msbart.py` command to generate those files
+locally instead.
+
+## Example training workflow
+
+After Setup has prepared the Kaggle inputs, either use the published latents or
+regenerate them before training.
+
+### 1. Split data and generate latents with `msbart.py` (optional)
+
+If you have not created train/validation splits in the notebook, `msbart.py`
+can split the raw competition training parquet and generate both latent arrays
+in one run. This follows the notebook split rules: it excludes `enveda-180`,
+discards invalid SMILES, and reserves 500 unique structures for validation
+(random seed `0`); pass `--validation-size N` to change the validation count.
+The MIST checkpoint must be present for this mode; `kaggle_pull.py` downloads
+it unless `--skip-mist-checkpoint` is used.
+
+```bash
+python msbart.py --split-and-extract \
+  --input-parquet kaggle/working/train.parquet \
+  --output-dir kaggle/working/msbart_latents \
+  --msbart-dir ../MS-BART \
+  --ckpt-path kaggle/working/retrieval_checkpoint_upload/mist_msg.pt \
+  --device auto
+```
+
+The command writes `train_split.parquet`, `val_split.parquet`,
+`train_latents.npy`, and `val_latents.npy` under `kaggle/working/msbart_latents/`,
+replacing files with those names if they already exist.
+
+### 2. Train the retrieval model
+
+Run the training command after latent generation, or use the published latents
+as downloaded during Setup:
+
+```bash
+python casmi_train_2026.py \
+  --working-dir kaggle/working \
+  --train-parquet kaggle/working/msbart_latents/train_split.parquet \
+  --val-parquet kaggle/working/msbart_latents/val_split.parquet \
+  --train-latents-path kaggle/working/msbart_latents/train_latents.npy \
+  --val-latents-path kaggle/working/msbart_latents/val_latents.npy \
+  --coconut-dir kaggle/working/coconut-casmi26-candidates
+```
+
+If you use the published latents, you can skip the `msbart.py` commands; the
+MS-BART checkout and MIST checkpoint are only needed to regenerate latents.
+Alternatively, the latent-generation cells in `casmi_retrieval_train.ipynb`
+perform this step.
 
 ## Persistent training with `nohup`
 
@@ -73,40 +171,6 @@ Training does not download data. Run `kaggle_pull.py` first. If split paths are
 omitted, training splits the locally prepared `<working-dir>/train.parquet`;
 the supplied latent arrays must correspond to those splits. If COCONUT is not
 present and `--coconut-dir` is omitted, training uses only training SMILES.
-
-## Pulling data with `kaggle_pull.py`
-
-Run `kaggle_pull.py` before retrieval training to prepare its Kaggle inputs in
-`<working-dir>` (default: `kaggle/working`). For each source, it first reuses
-complete files already in the working directory, then checks the corresponding
-`/kaggle/input/<dataset-slug>/` mount, and downloads with KaggleHub if no mount
-is present.
-
-| Kaggle source | Files prepared in `<working-dir>` | Used for |
-| --- | --- | --- |
-| CASMI competition `enveda-CASMI26-molecule-id-mass-spectra` | `train.parquet` | Rebuilding the training/validation split or generating latents |
-| COCONUT `prvsiyan/coconut-casmi26-candidates` | `coconut-casmi26-candidates/coco_meta.pkl`, `coconut-casmi26-candidates/coco_mass.npy` | Candidate pool for retrieval training |
-| `<owner>/casmi26-retrieval-latents` | `msbart_latents/train_split.parquet`, `val_split.parquet`, `train_latents.npy`, `val_latents.npy` | Required training and validation inputs |
-| `<owner>/casmi26-retrieval-checkpoint` | `retrieval_checkpoint_upload/mist_msg.pt` | MIST weights, needed only to regenerate latents |
-
-Set `--owner` to the Kaggle username that owns the two retrieval datasets, or
-use `--latents-handle` and `--checkpoint-handle` to specify their full handles.
-Kaggle credentials are read from `~/.kaggle/kaggle.json` or the supported
-environment variables when a download is needed. Sources already mounted on
-Kaggle do not require a download or credentials.
-
-```bash
-python kaggle_pull.py
-python kaggle_pull.py --working-dir ./kaggle/working --owner YOUR_KAGGLE_USERNAME
-python kaggle_pull.py --skip-mist-checkpoint  # if only using the existing latents
-python kaggle_pull.py --force                 # refresh required files from Kaggle
-```
-
-The latent dataset must contain all four listed split and array files. Missing
-or empty required files cause an error rather than proceeding with incomplete
-training data. After preparing the sources, the script prints a ready-to-run
-`casmi_train_2026.py` command using the downloaded split files, latent arrays,
-and COCONUT candidate data.
 
 ## Evaluating retrieval checkpoints
 
