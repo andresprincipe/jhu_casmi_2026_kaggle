@@ -65,7 +65,7 @@ configured in `casmi_train_2026.py`.
 
 ## Pushing to Kaggle without retraining
 
-`kaggle_push.py` uploads the inference modules and the latest checkpoint files
+`kaggle_push.py` uploads the inference/training modules and checkpoint files
 to Kaggle datasets. It only needs `kagglehub` and the same credentials as
 training. Training writes `tokenizer.json` and `model_config.json` next to the
 checkpoints; runs trained before that change lack them and cannot be pushed.
@@ -98,13 +98,16 @@ python kaggle_push.py --retrieval --latents-only
 
 | Dataset | Contents |
 | --- | --- |
-| `<username>/casmi26-retrieval-code` | `msbart.py`, `retrieval.py`, `casmi_model_utils.py`, `casmi_processing.py` |
+| `<username>/casmi26-retrieval-code` | `msbart.py`, `retrieval.py`, `casmi_model_utils.py`, `casmi_train_2026.py` |
 | `<username>/casmi26-retrieval-checkpoint` | `mist_msg.pt`, or the file supplied by `--ckpt-file PATH` |
 | `<username>/casmi26-retrieval-latents` | Contents of `<working-dir>/msbart_latents/`, preserving subdirectories |
 | `<username>/casmi26-retrieval-model` | Contents of the latest run under `<working-dir>/retrieval_checkpoints/`, if one exists |
 
-The latent directory is uploaded directly, rather than duplicated for staging;
-Kagglehub excludes its standard ignored directories. The code and MIST
+Before uploading latents, the script requires non-empty `train_split.parquet`,
+`val_split.parquet`, `train_latents.npy`, and `val_latents.npy` files generated
+by the retrieval workflow. The latent directory is uploaded directly, rather
+than duplicated for staging; Kagglehub excludes its standard ignored
+directories. The code and MIST
 checkpoint are staged in `retrieval_code_upload/` and
 `retrieval_checkpoint_upload/`, leaving the de novo `code_upload/` separate.
 The default MIST checkpoint must be named `mist_msg.pt`; use `--ckpt-file` to
@@ -116,7 +119,8 @@ Attach the datasets and competition data to the offline Kaggle notebook. Their
 files are available under `/kaggle/input/<dataset-slug>/`; add the code dataset
 to `sys.path` to import the modules. Offline inference also needs compatible
 installed Python packages, a trained retrieval checkpoint, and a candidate
-pool (the training code builds it from competition training SMILES). The
+pool. COCONUT data is not re-uploaded by this script; mount its existing Kaggle
+dataset and pass that path with `--coconut-dir` when training. The
 current retrieval notebook generates latents but is not an inference notebook.
 The optional MS-BART tokenizer is not used by the current latent extractor.
 

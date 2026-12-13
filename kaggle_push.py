@@ -7,7 +7,7 @@ Datasets managed:
 - <user>/casmi26-denovo-checkpoint: best.ckpt, last.ckpt, tokenizer.json, model_config.json
 - <user>/casmi26-denovo-code: denovo.py, casmi_model_utils.py, casmi_processing.py
 - <user>/casmi26-retrieval-checkpoint: mist_msg.pt (or specified checkpoint file)
-- <user>/casmi26-retrieval-code: msbart.py, retrieval.py, casmi_model_utils.py, casmi_processing.py
+- <user>/casmi26-retrieval-code: msbart.py, retrieval.py, casmi_model_utils.py, casmi_train_2026.py
 - <user>/casmi26-retrieval-latents: contents of msbart_latents/
 - <user>/casmi26-retrieval-model: latest trained retrieval run, if present
 
@@ -49,7 +49,13 @@ RETRIEVAL_CODE_MODULES = [
     "msbart.py",
     "retrieval.py",
     "casmi_model_utils.py",
-    "casmi_processing.py",
+    "casmi_train_2026.py",
+]
+RETRIEVAL_REQUIRED_LATENT_FILES = [
+    "train_split.parquet",
+    "val_split.parquet",
+    "train_latents.npy",
+    "val_latents.npy",
 ]
 RUN_METADATA_FILES = ["tokenizer.json", "model_config.json"]
 
@@ -365,8 +371,8 @@ def parse_args():
       "--retrieval",
       action="store_true",
       help=(
-          "Push retrieval code (msbart.py, retrieval.py, ...) and FRIGID/MIST"
-          " checkpoint."
+          "Push MS-BART latent-generation and retrieval training code, latents,"
+          " and the FRIGID/MIST checkpoint."
       ),
   )
   parser.add_argument(
@@ -416,8 +422,18 @@ def main():
     if include_latents:
       if not os.path.isdir(latents_dir):
         raise FileNotFoundError(f"Latent directory not found: {latents_dir}")
-      if not any(files for _, _, files in os.walk(latents_dir)):
-        raise FileNotFoundError(f"Latent directory is empty: {latents_dir}")
+      missing_latent_files = [
+          name
+          for name in RETRIEVAL_REQUIRED_LATENT_FILES
+          if not os.path.isfile(os.path.join(latents_dir, name))
+          or os.path.getsize(os.path.join(latents_dir, name)) == 0
+      ]
+      if missing_latent_files:
+        raise FileNotFoundError(
+            f"Missing or empty required retrieval latent files in {latents_dir}:"
+            f" {', '.join(missing_latent_files)}. Generate the train/validation"
+            " splits and latents before pushing."
+        )
     if include_code:
       missing = [
           name for name in RETRIEVAL_CODE_MODULES

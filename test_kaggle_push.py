@@ -24,7 +24,8 @@ class RetrievalPushTests(unittest.TestCase):
     self.ckpt.write_bytes(b"mist")
     self.latents = self.work / "msbart_latents"
     (self.latents / "nested").mkdir(parents=True)
-    (self.latents / "train_latents.npy").write_bytes(b"train")
+    for name in kaggle_push.RETRIEVAL_REQUIRED_LATENT_FILES:
+      (self.latents / name).write_bytes(name.encode())
     (self.latents / "nested" / "test_latents.npy").write_bytes(b"test")
     patcher = mock.patch.object(kaggle_push, "REPO_DIR", str(self.repo))
     patcher.start()
@@ -62,12 +63,19 @@ class RetrievalPushTests(unittest.TestCase):
     self.assertEqual(datasets["user/casmi26-retrieval-model"], model_root / "newer")
     code = datasets["user/casmi26-retrieval-code"]
     self.assertEqual({p.name for p in code.iterdir()}, set(kaggle_push.RETRIEVAL_CODE_MODULES))
+    self.assertTrue(
+        {
+            "msbart.py",
+            "retrieval.py",
+            "casmi_model_utils.py",
+            "casmi_train_2026.py",
+        }.issubset({p.name for p in code.iterdir()})
+    )
     self.assertEqual((datasets["user/casmi26-retrieval-checkpoint"] / "mist_msg.pt").read_bytes(), b"mist")
     self.assertTrue((self.latents / "nested" / "test_latents.npy").is_file())
 
   def test_missing_latents_fails_before_upload(self):
     (self.latents / "train_latents.npy").unlink()
-    (self.latents / "nested" / "test_latents.npy").unlink()
     options = argparse.Namespace(
         retrieval=True, working_dir=str(self.work), ckpt_file=None,
         code_only=False, checkpoint_only=False, latents_only=False,
@@ -76,7 +84,7 @@ class RetrievalPushTests(unittest.TestCase):
     with mock.patch.object(kaggle_push, "parse_args", return_value=options), \
          mock.patch.object(kaggle_push, "setup_kaggle_credentials") as credentials, \
          mock.patch.object(kaggle_push, "upload_to_kaggle") as upload:
-      with self.assertRaisesRegex(FileNotFoundError, "empty"):
+      with self.assertRaisesRegex(FileNotFoundError, "train_latents.npy"):
         kaggle_push.main()
       credentials.assert_not_called()
       upload.assert_not_called()
