@@ -41,6 +41,7 @@ activated:
 
 ```bash
 nohup python -u casmi_train_2026.py --max-epochs 3 \
+  --run-name msbart_retrieval_with_latents \
   --train-parquet kaggle/working/msbart_latents/train_split.parquet \
   --val-parquet kaggle/working/msbart_latents/val_split.parquet \
   --train-latents-path kaggle/working/msbart_latents/train_latents.npy \
