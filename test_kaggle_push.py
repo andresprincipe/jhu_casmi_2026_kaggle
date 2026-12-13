@@ -1,6 +1,7 @@
 import argparse
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -33,7 +34,7 @@ class RetrievalPushTests(unittest.TestCase):
 
   def run_push(self, **overrides):
     options = dict(
-        retrieval=True, working_dir=str(self.work), ckpt_file=None,
+        working_dir=str(self.work), ckpt_file=None,
         code_only=False, checkpoint_only=False, latents_only=False,
         run_name=None, dry_run=False,
     )
@@ -77,7 +78,7 @@ class RetrievalPushTests(unittest.TestCase):
   def test_missing_latents_fails_before_upload(self):
     (self.latents / "train_latents.npy").unlink()
     options = argparse.Namespace(
-        retrieval=True, working_dir=str(self.work), ckpt_file=None,
+        working_dir=str(self.work), ckpt_file=None,
         code_only=False, checkpoint_only=False, latents_only=False,
         run_name=None, dry_run=False,
     )
@@ -116,7 +117,7 @@ class RetrievalPushTests(unittest.TestCase):
 
   def test_dry_run_does_not_upload_or_require_credentials(self):
     options = argparse.Namespace(
-        retrieval=True, working_dir=str(self.work), ckpt_file=None,
+        working_dir=str(self.work), ckpt_file=None,
         code_only=False, checkpoint_only=False, latents_only=False,
         run_name=None, dry_run=True,
     )
@@ -131,6 +132,11 @@ class RetrievalPushTests(unittest.TestCase):
         (self.work / "retrieval_checkpoint_upload" / "mist_msg.pt").read_bytes(),
         b"mist",
     )
+
+  def test_retrieval_flag_is_no_longer_supported(self):
+    with mock.patch.object(sys, "argv", ["kaggle_push.py", "--retrieval"]):
+      with self.assertRaises(SystemExit):
+        kaggle_push.parse_args()
 
 
 if __name__ == "__main__":

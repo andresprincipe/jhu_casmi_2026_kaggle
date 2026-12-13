@@ -12,7 +12,7 @@
 | `casmi_train_2026.ipynb` | Notebook workflow for training the model. |
 | `casmi_train_2026.py` | Command-line training script; saves checkpoints and optionally uploads them to Kaggle. |
 | `denovo.py` | PyTorch Lightning de novo model and training logic. |
-| `kaggle_push.py` | Pushes the inference modules and latest checkpoint files to Kaggle datasets. |
+| `kaggle_push.py` | Pushes retrieval code, latents, and checkpoints to Kaggle datasets. |
 | `original-casmi-denovo-tutorial.ipynb` | Original CASMI de novo tutorial notebook. |
 | `requirements.txt` | Python dependencies for the project. |
 | `setup_git.sh` | Configures Git and persistent SSH for a Run:ai container. |
@@ -63,37 +63,18 @@ a remote machine that stays awake.
 Pass options after the script name. Hyperparameters and the training-set cap are
 configured in `casmi_train_2026.py`.
 
-## Pushing to Kaggle without retraining
+## Pushing retrieval assets to Kaggle
 
-`kaggle_push.py` uploads the inference/training modules and checkpoint files
-to Kaggle datasets. It only needs `kagglehub` and the same credentials as
-training. Training writes `tokenizer.json` and `model_config.json` next to the
-checkpoints; runs trained before that change lack them and cannot be pushed.
+`kaggle_push.py` uploads the retrieval code, latent features, and checkpoints
+to Kaggle datasets. It only needs `kagglehub` and Kaggle credentials.
 
 ```bash
-python kaggle_push.py                    # code + latest run's checkpoint
-python kaggle_push.py --code-only        # only the inference modules
-python kaggle_push.py --checkpoint-only  # only the checkpoint files
-python kaggle_push.py --run-name NAME    # a specific run (default: most recent)
+python kaggle_push.py                    # push retrieval assets
+python kaggle_push.py --code-only        # only retrieval code modules
+python kaggle_push.py --checkpoint-only  # only the MIST checkpoint
+python kaggle_push.py --latents-only     # only generated latent files
+python kaggle_push.py --run-name NAME    # a specific retrieval run
 python kaggle_push.py --dry-run          # stage the files, upload nothing
-```
-
-| Dataset | Contents |
-| --- | --- |
-| `<username>/casmi26-denovo-checkpoint` | `best.ckpt`, `last.ckpt`, `tokenizer.json`, `model_config.json` |
-| `<username>/casmi26-denovo-code` | `denovo.py`, `casmi_model_utils.py`, `casmi_processing.py` |
-
-Use `--working-dir PATH` if training wrote to a non-default location. In a
-Kaggle notebook the files appear under `/kaggle/input/<dataset-slug>/`.
-
-### Retrieval assets
-
-```bash
-python kaggle_push.py --retrieval --dry-run  # preview without uploading
-python kaggle_push.py --retrieval            # upload retrieval assets
-python kaggle_push.py --retrieval --code-only
-python kaggle_push.py --retrieval --checkpoint-only
-python kaggle_push.py --retrieval --latents-only
 ```
 
 | Dataset | Contents |
@@ -107,9 +88,8 @@ Before uploading latents, the script requires non-empty `train_split.parquet`,
 `val_split.parquet`, `train_latents.npy`, and `val_latents.npy` files generated
 by the retrieval workflow. The latent directory is uploaded directly, rather
 than duplicated for staging; Kagglehub excludes its standard ignored
-directories. The code and MIST
-checkpoint are staged in `retrieval_code_upload/` and
-`retrieval_checkpoint_upload/`, leaving the de novo `code_upload/` separate.
+directories. The code and MIST checkpoint are staged in
+`retrieval_code_upload/` and `retrieval_checkpoint_upload/`.
 The default MIST checkpoint must be named `mist_msg.pt`; use `--ckpt-file` to
 choose another. A full push warns if no trained retrieval run exists. The
 latest run is selected by checkpoint modification time. The three `--*-only`
